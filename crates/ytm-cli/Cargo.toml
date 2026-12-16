@@ -1,0 +1,13 @@
+[package]
+name = "ytm-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ytm"
+path = "src/main.rs"
+
+[dependencies]
+ytm-core.workspace = true
+tokio.workspace = true
+serde_json.workspace = true

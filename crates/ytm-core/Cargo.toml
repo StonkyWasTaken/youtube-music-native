@@ -1,0 +1,15 @@
+[package]
+name = "ytm-core"
+description = "Client for the YouTube Music InnerTube API: search, browse, queue, lyrics and account requests"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha1.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

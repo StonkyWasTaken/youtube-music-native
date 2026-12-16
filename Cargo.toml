@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/ytm-core", "crates/ytm-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/StonkyWasTaken/youtube-music-native"
+
+[workspace.dependencies]
+ytm-core = { path = "crates/ytm-core" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+sha1 = "0.10"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
