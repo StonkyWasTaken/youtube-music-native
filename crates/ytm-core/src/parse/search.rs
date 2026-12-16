@@ -49,7 +49,19 @@ pub(crate) fn results(response: &Value) -> SearchResults {
         match key {
             "musicCardShelfRenderer" => {
                 out.top_result = top_card(s);
-                out.items.extend(s["contents"].as_array().into_iter().flatten().filter_map(any_item));
+                // Songs under an artist card leave the artist out ("Song • 3:47").
+                let owner = match &out.top_result {
+                    Some(Item::Artist(a)) => Some(ArtistRef { name: a.name.clone(), id: Some(a.id.clone()) }),
+                    _ => None,
+                };
+                out.items.extend(s["contents"].as_array().into_iter().flatten().filter_map(any_item).map(|mut item| {
+                    if let (Item::Track(track), Some(owner)) = (&mut item, &owner) {
+                        if track.artists.is_empty() {
+                            track.artists.push(owner.clone());
+                        }
+                    }
+                    item
+                }));
             }
             "musicShelfRenderer" | "itemSectionRenderer" => {
                 out.items.extend(s["contents"].as_array().into_iter().flatten().filter_map(any_item));

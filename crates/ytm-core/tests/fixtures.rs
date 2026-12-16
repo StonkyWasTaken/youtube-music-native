@@ -19,6 +19,12 @@ fn unfiltered_search_has_a_top_result_and_mixed_items() {
         other => panic!("unexpected top result {other:?}"),
     }
     assert!(results.items.len() >= 10);
+    // Songs listed with the artist card name no artist themselves; it is filled in.
+    for item in &results.items {
+        if let Item::Track(t) = item {
+            assert!(!t.artists.is_empty(), "{} has no artist", t.title);
+        }
+    }
     let videos = results
         .items
         .iter()
