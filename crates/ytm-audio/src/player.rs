@@ -40,6 +40,9 @@ struct Shared {
     volume: AtomicU32,
     paused: AtomicBool,
     device_lost: AtomicBool,
+    /// Output device chosen by the user; `None` follows the system default.
+    preferred: Mutex<Option<String>>,
+    device_changed: AtomicBool,
 }
 
 impl Shared {
@@ -66,6 +69,8 @@ impl Player {
             volume: AtomicU32::new(1.0f32.to_bits()),
             paused: AtomicBool::new(true),
             device_lost: AtomicBool::new(false),
+            preferred: Mutex::new(None),
+            device_changed: AtomicBool::new(false),
         });
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
@@ -102,6 +107,21 @@ impl Player {
     pub fn set_settings(&self, settings: Settings) {
         let _ = self.commands.send(Command::Settings(settings));
     }
+    /// Plays through the named output device, or the system default with `None`.
+    /// A device that is not connected falls back to the default until it returns.
+    pub fn set_device(&self, name: Option<String>) {
+        *self.shared.preferred.lock().unwrap() = name;
+        self.shared.device_changed.store(true, Ordering::Relaxed);
+    }
+
+    /// Names of the output devices that are connected now.
+    pub fn output_devices() -> Vec<String> {
+        let host = cpal::default_host();
+        let mut names: Vec<String> = host.output_devices().map(|list| list.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+        names.dedup();
+        names
+    }
+
     /// Volume from 0 to 1 on a perceptual scale.
     pub fn set_volume(&self, volume: f32) {
         let v = volume.clamp(0.0, 1.0);
@@ -124,13 +144,20 @@ struct Output {
     device: String,
 }
 
-fn default_device_name() -> Option<String> {
-    cpal::default_host().default_output_device().and_then(|d| d.name().ok())
+/// The device to play through: the preferred one if it is connected, else the default.
+fn wanted_device(shared: &Shared) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    let preferred = shared.preferred.lock().unwrap().clone();
+    if let Some(name) = preferred {
+        if let Some(device) = host.output_devices().ok().and_then(|mut list| list.find(|d| d.name().is_ok_and(|n| n == name))) {
+            return Some(device);
+        }
+    }
+    host.default_output_device()
 }
 
 fn open_output(shared: &Arc<Shared>) -> Result<Output, String> {
-    let host = cpal::default_host();
-    let device = host.default_output_device().ok_or("no output device")?;
+    let device = wanted_device(shared).ok_or("no output device")?;
     let name = device.name().unwrap_or_default();
     let config = device.default_output_config().map_err(|e| e.to_string())?;
     let rate = config.sample_rate().0;
@@ -276,9 +303,11 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
             output = None;
         }
         // Follow the system's default device, like other players do.
-        if output.is_some() && last_device_check.elapsed() > Duration::from_secs(2) {
+        let asked = shared.device_changed.swap(false, Ordering::Relaxed);
+        if asked || (output.is_some() && last_device_check.elapsed() > Duration::from_secs(2)) {
             last_device_check = Instant::now();
-            let changed = default_device_name().is_some_and(|name| output.as_ref().is_some_and(|o| o.device != name));
+            let wanted = wanted_device(&shared).and_then(|d| d.name().ok());
+            let changed = asked || wanted.is_some_and(|name| output.as_ref().is_some_and(|o| o.device != name));
             if changed {
                 output = None;
                 last_reopen = Instant::now() - Duration::from_secs(10);

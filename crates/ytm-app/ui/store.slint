@@ -149,6 +149,8 @@ export global Store {
     in-out property <string> layout: "classic";
     in-out property <bool> album-color;
     in-out property <float> crossfade;
+    in-out property <[string]> output-devices: ["System default"];
+    in-out property <string> output-device: "System default";
     in-out property <bool> normalize;
     in-out property <bool> mono;
     in-out property <bool> eq-enabled;
@@ -221,6 +223,8 @@ export global Actions {
     callback set-layout(string);
     callback set-album-color(bool);
     callback set-crossfade(float);
+    callback set-output-device(string);
+    callback refresh-devices();
     callback set-normalize(bool);
     callback set-mono(bool);
     callback set-eq-enabled(bool);

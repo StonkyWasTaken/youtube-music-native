@@ -138,6 +138,8 @@ fn random_index(len: usize) -> usize {
     (nanos as usize).wrapping_mul(2_654_435_761) % len.max(1)
 }
 
+const DEFAULT_DEVICE: &str = "System default";
+
 fn safe_file_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
     cleaned.trim().trim_end_matches('.').chars().take(150).collect()
@@ -157,6 +159,9 @@ impl App {
         let streams = Streams::new(&paths.tools, Cache::new(&paths.cache, settings.cache_mb * 1024 * 1024)).expect("stream downloader");
         let (player, events) = Player::start(settings.audio());
         player.set_volume(if settings.muted { 0.0 } else { settings.volume });
+        if !settings.output_device.is_empty() {
+            player.set_device(Some(settings.output_device.clone()));
+        }
         let mut queue = PlayQueue::new();
         queue.shuffle = settings.shuffle;
         queue.repeat = Repeat::from_u8(settings.repeat);
@@ -432,6 +437,14 @@ impl App {
             app.refresh_accent();
         });
         on!(on_set_crossfade, |app, v| app.update_audio(|s| s.crossfade = v.clamp(0.0, 12.0)));
+        on!(on_set_output_device, |app, name| {
+            let name = if name == DEFAULT_DEVICE { String::new() } else { name.to_string() };
+            app.player.set_device(if name.is_empty() { None } else { Some(name.clone()) });
+            app.settings.lock().unwrap().output_device = name;
+            app.save_settings();
+            app.refresh_devices();
+        });
+        on!(on_refresh_devices, |app| app.refresh_devices());
         on!(on_set_normalize, |app, v| app.update_audio(|s| s.normalize = v));
         on!(on_set_mono, |app, v| app.update_audio(|s| s.mono = v));
         on!(on_set_eq_enabled, |app, v| app.update_audio(|s| s.eq_enabled = v));
@@ -2164,6 +2177,24 @@ impl App {
         }
     }
 
+    fn refresh_devices(self: &Arc<Self>) {
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let mut names = vec![DEFAULT_DEVICE.to_string()];
+            names.extend(Player::output_devices());
+            let chosen = app.settings.lock().unwrap().output_device.clone();
+            if !chosen.is_empty() && !names.contains(&chosen) {
+                names.push(chosen.clone());
+            }
+            let current = if chosen.is_empty() { DEFAULT_DEVICE.to_string() } else { chosen };
+            app.ui(move |ui| {
+                let store = ui.global::<Store>();
+                store.set_output_devices(model(names.into_iter().map(SharedString::from).collect()));
+                store.set_output_device(current.into());
+            });
+        });
+    }
+
     fn update_audio(self: &Arc<Self>, change: impl FnOnce(&mut Settings)) {
         let audio = {
             let mut s = self.settings.lock().unwrap();
@@ -2258,6 +2289,24 @@ impl App {
     }
 
     /* ---------- session ---------- */
+
+    pub fn window_state(&self) -> (f32, f32, bool) {
+        let s = self.settings.lock().unwrap();
+        (s.window_width, s.window_height, s.maximized)
+    }
+
+    pub fn remember_window(&self, width: f32, height: f32, maximized: bool) {
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.maximized = maximized;
+            // Keep the normal size when the window was closed maximized.
+            if !maximized {
+                s.window_width = width;
+                s.window_height = height;
+            }
+        }
+        self.save_settings();
+    }
 
     pub fn save_session(&self) {
         let session = {

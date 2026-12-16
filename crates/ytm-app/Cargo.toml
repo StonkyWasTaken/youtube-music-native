@@ -13,7 +13,7 @@ path = "src/main.rs"
 ytm-core.workspace = true
 ytm-audio = { path = "../ytm-audio" }
 ytm-stream = { path = "../ytm-stream" }
-slint = { version = "1.19", features = ["raw-window-handle-06"] }
+slint = { version = "1.19", features = ["raw-window-handle-06", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 reqwest.workspace = true
 serde.workspace = true

@@ -333,7 +333,7 @@ export component SettingsPage inherits Page {
         spacing: 8px;
         alignment: start;
         Pill { text: "Appearance"; selected: root.tab == "general"; clicked => { root.tab = "general"; } }
-        Pill { text: "Playback"; selected: root.tab == "playback"; clicked => { root.tab = "playback"; } }
+        Pill { text: "Playback"; selected: root.tab == "playback"; clicked => { root.tab = "playback"; Actions.refresh-devices(); } }
         Pill { text: "Equalizer"; selected: root.tab == "eq"; clicked => { root.tab = "eq"; } }
         Pill { text: "Plugins"; selected: root.tab == "plugins"; clicked => { root.tab = "plugins"; } }
         Pill { text: "Account"; selected: root.tab == "account"; clicked => { root.tab = "account"; } }
@@ -372,17 +372,39 @@ export component SettingsPage inherits Page {
         SettingRow {
             title: "Crossfade";
             description: Store.crossfade > 0 ? "Songs blend into each other over " + round(Store.crossfade) + " seconds." : "Off: songs play back to back without a gap.";
-            Bar {
-                width: 220px;
-                value: Store.crossfade / 12;
-                changed(v) => { Actions.set-crossfade(round(v * 12)); }
-                committed(v) => { Actions.set-crossfade(round(v * 12)); }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Bar {
+                        width: 220px;
+                        value: Store.crossfade / 12;
+                        changed(v) => { Actions.set-crossfade(round(v * 12)); }
+                        committed(v) => { Actions.set-crossfade(round(v * 12)); }
+                    }
+                }
+                Text {
+                    width: 36px;
+                    text: Store.crossfade > 0 ? round(Store.crossfade) + " s" : "Off";
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                }
             }
         }
         SettingRow {
             title: "Normalize volume";
             description: "Turns loud songs down to the same level, using YouTube's loudness data.";
             Toggle { checked: Store.normalize; toggled(v) => { Actions.set-normalize(v); } }
+        }
+        SettingRow {
+            title: "Output device";
+            description: "Where the sound plays. System default follows the device chosen in Windows.";
+            ComboBox {
+                width: 300px;
+                model: Store.output-devices;
+                current-value: Store.output-device;
+                selected(v) => { Actions.set-output-device(v); }
+            }
         }
         SettingRow {
             title: "Mono audio";

@@ -9,6 +9,7 @@ mod queue;
 mod settings;
 mod thumbs;
 mod views;
+mod window;
 
 slint::include_modules!();
 
@@ -19,10 +20,31 @@ fn main() {
         std::process::exit(login::run_window(profile));
     }
 
+    let listener = match window::single_instance() {
+        window::Instance::First(listener) => listener,
+        window::Instance::Other => return,
+    };
+
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("tokio runtime");
     let ui = AppWindow::new().expect("create window");
     let app = app::App::new(&ui, runtime.handle().clone());
     app::APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+    let (width, height, maximized) = app.window_state();
+    window::restore(&ui, width, height, maximized);
+    if let Some(listener) = listener {
+        window::listen(listener, ui.as_weak());
+    }
+    {
+        let app = app.clone();
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                let (w, h, max) = window::state(&ui);
+                app.remember_window(w, h, max);
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
     app.start(&ui);
     ui.run().expect("run UI");
     app.save_session();
