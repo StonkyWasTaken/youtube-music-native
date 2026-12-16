@@ -121,11 +121,17 @@ impl Drop for Player {
 struct Output {
     _stream: cpal::Stream,
     rate: u32,
+    device: String,
+}
+
+fn default_device_name() -> Option<String> {
+    cpal::default_host().default_output_device().and_then(|d| d.name().ok())
 }
 
 fn open_output(shared: &Arc<Shared>) -> Result<Output, String> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("no output device")?;
+    let name = device.name().unwrap_or_default();
     let config = device.default_output_config().map_err(|e| e.to_string())?;
     let rate = config.sample_rate().0;
     let channels = config.channels() as usize;
@@ -148,7 +154,7 @@ fn open_output(shared: &Arc<Shared>) -> Result<Output, String> {
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(Output { _stream: stream, rate })
+    Ok(Output { _stream: stream, rate, device: name })
 }
 
 /// Device callback: copies queued audio out, applying volume with a short
@@ -186,16 +192,20 @@ fn fill<T: cpal::SizedSample + cpal::FromSample<f32>>(data: &mut [T], channels: 
     }
 }
 
-fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, settings: Settings) {
+fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, mut settings: Settings) {
     let mut output = open_output(&shared).ok();
-    let rate = output.as_ref().map(|o| o.rate).unwrap_or(48000);
-    let mut mixer = Mixer::new(rate, settings);
+    let mut rate = output.as_ref().map(|o| o.rate).unwrap_or(48000);
+    let mut mixer = Mixer::new(rate, settings.clone());
     let mut state = PlayerState::Stopped;
     let mut block = vec![0.0f32; BLOCK_FRAMES * 2];
-    let ahead = (AHEAD_SECONDS * rate as f64) as usize * 2;
+    let mut ahead = (AHEAD_SECONDS * rate as f64) as usize * 2;
     let mut last_position = Instant::now();
     let mut last_drain = Instant::now();
     let mut last_reopen = Instant::now();
+    let mut last_device_check = Instant::now();
+    // What the mixer is playing, kept to rebuild it when the device rate changes.
+    let mut current: Option<TrackRequest> = None;
+    let mut next: Option<TrackRequest> = None;
 
     let set_state = |state: &mut PlayerState, new: PlayerState, shared: &Shared| {
         if *state != new {
@@ -217,6 +227,8 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
             match command {
                 Command::Load(track, paused) => {
                     clear(&shared);
+                    current = Some(track.clone());
+                    next = None;
                     mixer.load(track);
                     let new = if mixer.is_idle() {
                         PlayerState::Stopped
@@ -227,14 +239,22 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
                     };
                     set_state(&mut state, new, &shared);
                 }
-                Command::Preload(track) => mixer.preload(track),
-                Command::ClearNext => mixer.clear_next(),
+                Command::Preload(track) => {
+                    next = Some(track.clone());
+                    mixer.preload(track);
+                }
+                Command::ClearNext => {
+                    next = None;
+                    mixer.clear_next();
+                }
                 Command::Play if !mixer.is_idle() => set_state(&mut state, PlayerState::Playing, &shared),
                 Command::Play => {}
                 Command::Pause if state == PlayerState::Playing => set_state(&mut state, PlayerState::Paused, &shared),
                 Command::Pause => {}
                 Command::Stop => {
                     clear(&shared);
+                    current = None;
+                    next = None;
                     mixer.stop();
                     set_state(&mut state, PlayerState::Stopped, &shared);
                 }
@@ -243,9 +263,10 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
                     mixer.seek(seconds);
                     last_position = Instant::now() - POSITION_EVERY;
                 }
-                Command::Settings(settings) => {
+                Command::Settings(new) => {
                     // Effects apply to audio not yet queued, which is at most AHEAD_SECONDS.
-                    mixer.set_settings(settings);
+                    settings = new.clone();
+                    mixer.set_settings(new);
                 }
                 Command::Quit => return,
             }
@@ -254,13 +275,37 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
         if shared.device_lost.swap(false, Ordering::Relaxed) {
             output = None;
         }
+        // Follow the system's default device, like other players do.
+        if output.is_some() && last_device_check.elapsed() > Duration::from_secs(2) {
+            last_device_check = Instant::now();
+            let changed = default_device_name().is_some_and(|name| output.as_ref().is_some_and(|o| o.device != name));
+            if changed {
+                output = None;
+                last_reopen = Instant::now() - Duration::from_secs(10);
+            }
+        }
         if output.is_none() && last_reopen.elapsed() > Duration::from_secs(2) {
             last_reopen = Instant::now();
-            // A device with a different rate would need a new mixer; keep the old rate's device or stay silent.
             if let Ok(o) = open_output(&shared) {
-                if o.rate == rate {
-                    output = Some(o);
+                if o.rate != rate {
+                    // Decoders resample to the mixer's rate, so a new rate needs a new mixer.
+                    let position = mixer.position();
+                    clear(&shared);
+                    rate = o.rate;
+                    ahead = (AHEAD_SECONDS * rate as f64) as usize * 2;
+                    mixer = Mixer::new(rate, settings.clone());
+                    if let (Some(track), Some((id, at, _))) = (current.clone(), position) {
+                        let mut track = if track.id == id { track } else { next.clone().filter(|n| n.id == id).unwrap_or(track) };
+                        track.start_at = at;
+                        mixer.load(track);
+                        if let Some(n) = next.clone().filter(|n| n.id != id) {
+                            mixer.preload(n);
+                        }
+                        // The app already knows this track is playing.
+                        mixer.take_events();
+                    }
                 }
+                output = Some(o);
             }
         }
 
@@ -281,6 +326,7 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
                 mixer.render(&mut block);
                 shared.queue.lock().unwrap().extend(block.iter().copied());
                 for event in mixer.take_events() {
+                    follow(&event, &mut current, &mut next);
                     let _ = events.send(event);
                 }
             }
@@ -291,6 +337,7 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
             last_drain = Instant::now();
         }
         for event in mixer.take_events() {
+            follow(&event, &mut current, &mut next);
             let _ = events.send(event);
         }
 
@@ -301,5 +348,14 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
                 let _ = events.send(Event::Position { id, position: (position - buffered).max(0.0), duration });
             }
         }
+    }
+}
+
+/// Keeps the player's idea of the current track in step with the mixer.
+fn follow(event: &Event, current: &mut Option<TrackRequest>, next: &mut Option<TrackRequest>) {
+    match event {
+        Event::TrackChanged { to, .. } if next.as_ref().is_some_and(|n| n.id == *to) => *current = next.take(),
+        Event::Ended { id } if current.as_ref().is_some_and(|c| c.id == *id) => *current = None,
+        _ => {}
     }
 }

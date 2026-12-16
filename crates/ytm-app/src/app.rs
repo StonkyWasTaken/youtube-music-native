@@ -1936,11 +1936,22 @@ impl App {
     }
 
     fn start_media(self: &Arc<Self>) {
+        self.start_media_attempt(0);
+    }
+
+    fn start_media_attempt(self: &Arc<Self>, attempt: u32) {
         // The window must exist first: its handle is needed on Windows.
         let app = self.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = app.ui.upgrade() else { return };
             let hwnd = window_handle(&ui);
+            if cfg!(windows) && hwnd.is_none() {
+                if attempt < 20 {
+                    let app = app.clone();
+                    slint::Timer::single_shot(Duration::from_millis(300), move || app.start_media_attempt(attempt + 1));
+                }
+                return;
+            }
             let weak = Arc::downgrade(&app);
             let media = plugins::media::Media::start(hwnd, move |command| {
                 let Some(app) = weak.upgrade() else { return };
