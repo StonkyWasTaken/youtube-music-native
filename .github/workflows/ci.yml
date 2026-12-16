@@ -4,6 +4,7 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -61,3 +62,28 @@ jobs:
         with:
           files: target/release/youtube-music.exe
           generate_release_notes: true
+  live:
+    # Talks to YouTube for real: resolves, downloads and decodes a song.
+    # YouTube sometimes blocks datacenter addresses, so this job does not fail the run.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the CLI
+        run: cargo build -p ytm-cli
+      - name: Search
+        run: cargo run -q -p ytm-cli -- search daft punk --songs
+      - name: Player API, download and decode
+        run: cargo run -q -p ytm-cli -- stream 4D7u5KF7SP8 --download --decode
+      - name: yt-dlp
+        run: cargo run -q -p ytm-cli -- stream 4D7u5KF7SP8 --ytdlp

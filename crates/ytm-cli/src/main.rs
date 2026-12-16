@@ -248,6 +248,24 @@ async fn run(args: Args) -> std::result::Result<(), Box<dyn std::error::Error>> 
             if flag("--download") {
                 let fetched = streams.fetch(&id, |done, total| eprint!("\r{done}/{total}")).await?;
                 println!("\nsaved {}", fetched.path.display());
+                if flag("--decode") {
+                    // Decode the whole file to prove it is playable audio.
+                    let mut decoder = ytm_audio::Decoder::open(ytm_audio::Source::File(fetched.path), 48_000)?;
+                    let mut buffer = vec![0f32; 48_000 * 2];
+                    let mut frames = 0usize;
+                    loop {
+                        let n = decoder.read(&mut buffer);
+                        if n == 0 {
+                            break;
+                        }
+                        frames += n / 2;
+                    }
+                    let seconds = frames as f64 / 48_000.0;
+                    println!("decoded {seconds:.1}s of audio");
+                    if seconds < 10.0 {
+                        return Err("the downloaded file is not playable".into());
+                    }
+                }
             }
         }
         "play" => {

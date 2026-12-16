@@ -217,26 +217,47 @@ impl Streams {
     /// `progress` receives (bytes done, total bytes).
     pub async fn fetch(&self, video_id: &str, progress: impl Fn(u64, u64)) -> Result<Fetched> {
         let gate = self.in_flight.lock().await.entry(video_id.to_owned()).or_default().clone();
-        let _guard = gate.lock().await;
-        if let Some(path) = self.cache.get(video_id) {
+        let result = {
+            let _guard = gate.lock().await;
+            self.fetch_locked(video_id, &progress).await
+        };
+        self.in_flight.lock().await.remove(video_id);
+        result
+    }
+
+    async fn fetch_locked(&self, video_id: &str, progress: &impl Fn(u64, u64)) -> Result<Fetched> {
+        let path = self.cache.path(video_id);
+        if self.cache.get(video_id).is_some() {
             let known = self.gains.lock().unwrap().get(video_id).copied();
             if let Some((gain_db, duration)) = known {
                 return Ok(Fetched { path, gain_db, duration });
             }
         }
         let info = self.resolve(video_id).await?;
-        let format = info.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
-        let path = self.cache.path(video_id);
+        let mut info_used = info.clone();
         if self.cache.get(video_id).is_none() {
-            self.download(&format, &info.user_agent, &path, &progress).await?;
+            let format = info.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
+            if let Err(error) = self.download(&format, &info.user_agent, &path, progress).await {
+                // URLs from the fast path can be refused while yt-dlp's still work.
+                if info.source == "yt-dlp" {
+                    return Err(error);
+                }
+                let cookies = self.cookies_file.lock().unwrap().clone();
+                let Ok(other) = self.tools.resolve(video_id, cookies.as_deref()).await else { return Err(error) };
+                let format = other.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
+                self.download(&format, &other.user_agent, &path, progress).await?;
+                if info_used.loudness_db.is_none() {
+                    info_used.loudness_db = other.loudness_db;
+                }
+                info_used.duration = info_used.duration.or(other.duration);
+            }
         }
-        let fetched = Fetched { path, gain_db: info.normalization_gain_db(), duration: info.duration };
+        let fetched = Fetched { path, gain_db: info_used.normalization_gain_db(), duration: info_used.duration };
         {
             let mut gains = self.gains.lock().unwrap();
             gains.insert(video_id.to_owned(), (fetched.gain_db, fetched.duration));
             save_gains(self.cache.dir(), &gains);
         }
-        self.in_flight.lock().await.remove(video_id);
         self.cache.prune(&[&fetched.path]);
         Ok(fetched)
     }
