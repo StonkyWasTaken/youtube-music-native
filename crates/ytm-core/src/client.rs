@@ -190,6 +190,27 @@ impl Client {
         Ok(value)
     }
 
+    /// YouTube sometimes answers a valid request with an empty page, mostly for
+    /// new visitors. Retry twice with a fresh visitor identity before trusting it.
+    async fn retry_empty<T, F, Fut>(&self, request: F, empty: impl Fn(&T) -> bool) -> Result<T>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        let mut result = request().await?;
+        for attempt in 1..=2u64 {
+            if !empty(&result) {
+                break;
+            }
+            if let Ok(mut visitor) = self.visitor_data.lock() {
+                *visitor = None;
+            }
+            tokio::time::sleep(Duration::from_millis(150 * attempt)).await;
+            result = request().await?;
+        }
+        Ok(result)
+    }
+
     async fn browse(&self, browse_id: &str, params: Option<&str>) -> Result<Value> {
         let mut body = json!({ "browseId": browse_id });
         if let Some(params) = params {
@@ -209,12 +230,11 @@ impl Client {
         if let Some(filter) = filter {
             body["params"] = json!(filter.params());
         }
-        let results = search::results(&self.call("search", body.clone(), &[]).await?);
-        if results.items.is_empty() && results.top_result.is_none() {
-            // YouTube occasionally answers "no results" for a valid query; one retry settles it.
-            return Ok(search::results(&self.call("search", body, &[]).await?));
-        }
-        Ok(results)
+        self.retry_empty(
+            || async { Ok(search::results(&self.call("search", body.clone(), &[]).await?)) },
+            |r| r.items.is_empty() && r.top_result.is_none(),
+        )
+        .await
     }
 
     /// Next page of a filtered search.
@@ -289,7 +309,7 @@ impl Client {
 
     /// Lyrics for the `lyrics_id` of a [`Queue`]; `None` when the song has none.
     pub async fn lyrics(&self, lyrics_id: &str) -> Result<Option<Lyrics>> {
-        Ok(watch::lyrics(&self.browse(lyrics_id, None).await?))
+        self.retry_empty(|| async { Ok(watch::lyrics(&self.browse(lyrics_id, None).await?)) }, Option::is_none).await
     }
 
     /* account */
