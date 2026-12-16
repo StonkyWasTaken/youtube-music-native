@@ -63,9 +63,8 @@ jobs:
           files: target/release/youtube-music.exe
           generate_release_notes: true
   live:
-    # Talks to YouTube for real: resolves, downloads and decodes a song.
-    # YouTube sometimes blocks datacenter addresses, so this job does not fail the run.
-    continue-on-error: true
+    # Talks to YouTube for real. YouTube often asks datacenter addresses like these runners
+    # to sign in before it serves audio, so the stream steps only report what happened.
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +83,8 @@ jobs:
       - name: Search
         run: cargo run -q -p ytm-cli -- search daft punk --songs
       - name: Player API, download and decode
+        continue-on-error: true
         run: cargo run -q -p ytm-cli -- stream 4D7u5KF7SP8 --download --decode
       - name: yt-dlp
+        continue-on-error: true
         run: cargo run -q -p ytm-cli -- stream 4D7u5KF7SP8 --ytdlp
