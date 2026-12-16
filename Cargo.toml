@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ytm-core", "crates/ytm-cli"]
+members = ["crates/ytm-core", "crates/ytm-cli", "crates/ytm-audio", "crates/ytm-stream"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,7 +9,7 @@ repository = "https://github.com/StonkyWasTaken/youtube-music-native"
 
 [workspace.dependencies]
 ytm-core = { path = "crates/ytm-core" }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -9,5 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 ytm-core.workspace = true
+ytm-stream = { path = "../ytm-stream" }
+ytm-audio = { path = "../ytm-audio" }
 tokio.workspace = true
 serde_json.workspace = true

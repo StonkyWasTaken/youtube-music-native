@@ -1,0 +1,18 @@
+[package]
+name = "ytm-stream"
+description = "Finds and downloads YouTube Music audio streams"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+reqwest = { workspace = true, features = ["stream"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["process", "fs", "io-util", "time", "sync"] }
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

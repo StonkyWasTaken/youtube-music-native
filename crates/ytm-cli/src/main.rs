@@ -4,6 +4,7 @@
 //! ytm suggest <text>
 //! ytm album <MPREb_id> | playlist <id> [--all] | artist <UC_id> | home
 //! ytm queue <videoId> [playlistId] [--more] | lyrics <videoId>
+//! ytm stream <videoId> [--ytdlp] [--download] | play <file or videoId>
 //! Options: --json, --api <base url>, --hl <lang>, --gl <region>
 //! Sign-in: YTM_COOKIES="<Cookie header>" enables account requests.
 
@@ -78,7 +79,7 @@ macro_rules! output {
     };
 }
 
-async fn run(args: Args) -> Result<()> {
+async fn run(args: Args) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut builder = Client::builder();
     if let Some(api) = &args.api {
         builder = builder.api_base(api);
@@ -221,6 +222,60 @@ async fn run(args: Args) -> Result<()> {
                     None => println!("No lyrics for this song."),
                 }
             });
+        }
+        "stream" => {
+            let dirs = std::env::temp_dir().join("ytm-cli");
+            let streams = ytm_stream::Streams::new(dirs.join("tools"), ytm_stream::Cache::new(dirs.join("cache"), 1 << 30))?;
+            let id = arg(1);
+            let started = std::time::Instant::now();
+            let info = if flag("--ytdlp") {
+                ytm_stream::Tools::new(dirs.join("tools"), Default::default()).resolve(&id, None).await?
+            } else {
+                streams.resolve(&id).await?
+            };
+            let best = info.best().ok_or("no AAC format")?;
+            println!(
+                "{} in {:.2}s: itag {} {} {} kbps, {:?} bytes, gain {:.1} dB, duration {:?}",
+                info.source,
+                started.elapsed().as_secs_f64(),
+                best.itag,
+                best.mime,
+                best.bitrate / 1000,
+                best.content_length,
+                info.normalization_gain_db(),
+                info.duration
+            );
+            if flag("--download") {
+                let fetched = streams.fetch(&id, |done, total| eprint!("\r{done}/{total}")).await?;
+                println!("\nsaved {}", fetched.path.display());
+            }
+        }
+        "play" => {
+            let target = arg(1);
+            let (path, gain_db, duration) = if std::path::Path::new(&target).exists() {
+                (std::path::PathBuf::from(&target), 0.0, None)
+            } else {
+                let dirs = std::env::temp_dir().join("ytm-cli");
+                let streams = ytm_stream::Streams::new(dirs.join("tools"), ytm_stream::Cache::new(dirs.join("cache"), 1 << 30))?;
+                let f = streams.fetch(&target, |_, _| {}).await?;
+                (f.path, f.gain_db, f.duration)
+            };
+            let (player, events) = ytm_audio::Player::start(ytm_audio::Settings::default());
+            let mut request = ytm_audio::TrackRequest::new(1, ytm_audio::Source::File(path));
+            request.gain_db = gain_db;
+            request.duration = duration;
+            player.load(request, false);
+            for event in events {
+                match event {
+                    ytm_audio::Event::Position { position, duration, .. } => {
+                        eprint!("\r{position:6.1} / {:6.1}", duration.unwrap_or(0.0))
+                    }
+                    ytm_audio::Event::Ended { .. } => break,
+                    ytm_audio::Event::Error { message, .. } => return Err(message.into()),
+                    _ => {}
+                }
+            }
+            eprintln!();
         }
         "liked" => {
             let liked = client.liked_songs().await?;
