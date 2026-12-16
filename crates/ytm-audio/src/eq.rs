@@ -116,7 +116,7 @@ impl Equalizer {
         if self.filters.is_empty() {
             return;
         }
-        for frame in interleaved.chunks_exact_mut(2) {
+        for frame in interleaved.as_chunks_mut::<2>().0 {
             for (ch, sample) in frame.iter_mut().enumerate() {
                 let mut x = *sample * self.preamp;
                 for (_, f) in &mut self.filters {

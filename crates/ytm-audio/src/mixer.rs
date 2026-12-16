@@ -215,7 +215,7 @@ impl Mixer {
             }
         }
         if self.settings.mono {
-            for frame in out.chunks_exact_mut(2) {
+            for frame in out.as_chunks_mut::<2>().0 {
                 let m = (frame[0] + frame[1]) * 0.5;
                 frame[0] = m;
                 frame[1] = m;

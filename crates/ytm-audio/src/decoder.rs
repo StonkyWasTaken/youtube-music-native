@@ -257,7 +257,7 @@ fn push_stereo(
     };
     match channels {
         1 => samples.iter().for_each(|&s| push(s, s)),
-        2 => samples.chunks_exact(2).for_each(|f| push(f[0], f[1])),
+        2 => samples.as_chunks::<2>().0.iter().for_each(|&[l, r]| push(l, r)),
         _ => samples.chunks_exact(channels).for_each(|f| {
             // Keep front left/right and fold the centre in at -3 dB.
             let centre = if channels > 2 { f[2] * 0.707 } else { 0.0 };

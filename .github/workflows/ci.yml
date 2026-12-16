@@ -28,7 +28,6 @@ jobs:
       - name: Test
         run: cargo test --all
   windows-build:
-    needs: check
     runs-on: windows-latest
     permissions:
       contents: write
