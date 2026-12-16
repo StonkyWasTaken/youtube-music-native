@@ -265,6 +265,7 @@ export component TrackRowView inherits Rectangle {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 3;
+            preferred-width: 1px;
             Text {
                 text: root.track.title;
                 color: root.track.playing ? Theme.accent : Theme.text;
@@ -280,6 +281,7 @@ export component TrackRowView inherits Rectangle {
         }
         if root.show-album && Theme.window-width > 1000px: LinkText {
             horizontal-stretch: 2;
+            preferred-width: 1px;
             vertical-alignment: center;
             text: root.track.album;
             link: root.track.album-id != "";
@@ -532,7 +534,6 @@ export component Toggle inherits Rectangle {
     callback toggled(bool);
     width: 46px;
     height: 26px;
-    y: 0;
     border-radius: 13px;
     background: checked ? Theme.accent : Theme.surface-hover;
     animate background { duration: 150ms; }
@@ -549,6 +550,63 @@ export component Toggle inherits Rectangle {
         clicked => {
             root.checked = !root.checked;
             root.toggled(root.checked);
+        }
+    }
+}
+
+// A vertical slider for gains, centered on zero: the bar fills from the middle to the knob.
+export component GainSlider inherits Rectangle {
+    in property <float> value;     // dB
+    in property <float> range: 12; // value goes from -range to +range
+    callback changed(float);
+    width: 28px;
+    property <float> shown: touch.pressed ? clamp((0.5 - touch.mouse-y / self.height) * 2 * range, -range, range) : value;
+    property <length> mid: self.height / 2;
+    property <length> knob-y: mid - shown / range * mid;
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        width: 4px;
+        border-radius: 2px;
+        background: Theme.border.with-alpha(0.25);
+    }
+    Rectangle {
+        x: (parent.width - 8px) / 2;
+        y: root.mid - 1px;
+        width: 8px;
+        height: 2px;
+        background: Theme.text-faint;
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: min(root.mid, root.knob-y);
+        width: 4px;
+        height: abs(root.knob-y - root.mid);
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.knob-y - self.height / 2;
+        width: touch.has-hover || touch.pressed ? 18px : 14px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: touch.pressed ? Theme.text : Theme.accent;
+        animate width { duration: 100ms; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        moved => {
+            if self.pressed { root.changed(round(root.shown)); }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                root.changed(round(root.shown));
+            }
+        }
+        double-clicked => { root.changed(0); }
+        scroll-event(event) => {
+            root.changed(clamp(root.value + (event.delta-y > 0 ? 1 : -1), -root.range, root.range));
+            accept
         }
     }
 }

@@ -3,24 +3,80 @@
 A native YouTube Music desktop client written entirely in Rust, with no embedded browser for browsing or playback.
 It replaces the WebView-based [youtube-music-rust](https://github.com/StonkyWasTaken/youtube-music-rust) app.
 
-**Status: early work in progress.** Only the API client and a developer CLI exist so far.
+The interface is drawn with [Slint](https://slint.dev), audio is decoded with symphonia and played through cpal, and the
+YouTube Music API is called directly.
 
-## Plan
+## Getting the app
 
-| Stage | Part | State |
+- **Windows**: every push to `main` builds `youtube-music.exe` in GitHub Actions. Open the latest
+  [CI run](../../actions/workflows/ci.yml), scroll to **Artifacts** and download `youtube-music-windows`.
+  Pushing a tag such as `v0.1.0` also publishes the exe on the [Releases](../../releases) page.
+- **From source**: `cargo run --release -p ytm-app`. On Linux, first install the libraries listed in `.github/workflows/ci.yml`.
+
+Most songs are resolved directly through YouTube's player API. When that fails, the app downloads
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) (and [Deno](https://deno.com) if yt-dlp needs it) from their GitHub releases
+and checks them against the published checksums.
+
+## Features
+
+- Home, Explore (moods and genres), search with suggestions and filters, albums, playlists, artists and your library.
+- Player bar, up-next queue with shuffle and repeat, and a Now playing page with large artwork, lyrics and the queue.
+- Radio for any song, album, playlist or artist; the queue keeps growing with similar songs.
+- Gapless playback with preloading of the next song. Songs are cached on disk, so replays start instantly.
+- Like and dislike, saved to your account when you are signed in.
+- Five themes (Midnight, OLED black, Ocean, Forest, Light), three layouts (Classic, Compact, Focus) and an accent color taken from the album art.
+- Keyboard: Space play/pause, ←/→ seek 10 s, Ctrl+←/→ previous/next, ↑/↓ volume, M mute, S shuffle, R repeat,
+  Ctrl+L like, Ctrl+F or Ctrl+K search, Esc back.
+
+### Plugins
+
+Turn them on and off in **Settings → Plugins**.
+
+| Plugin | What it does |
+| --- | --- |
+| Media keys and system controls | Media keys and the Windows media flyout and lock screen controls; MPRIS on Linux. |
+| Discord Rich Presence | Shows the current song, with artwork and time, on your Discord profile. |
+| Synced lyrics | Time-synced lyrics from LRCLIB, falling back to YouTube Music's lyrics. |
+| SponsorBlock | Skips intros, outros and non-music parts of music videos. |
+| Notifications | A system notification when the song changes. |
+| ListenBrainz scrobbler | Sends what you listen to to ListenBrainz (needs your user token). |
+| Skip disliked songs | Skips songs you disliked. |
+| Autoplay | Keeps playing similar songs when the queue ends. |
+| Resume last session | Restores the queue and position, paused, when the app starts. |
+| Ambient mode | A soft, blurred version of the artwork behind the Now playing page. |
+| Clock | Shows the time in the sidebar. |
+| Local control API | An HTTP API on `127.0.0.1:26538` for stream decks and scripts, see below. |
+
+**Playback** settings cover crossfade (0–12 s, equal power), volume normalization from YouTube's loudness data, mono audio
+and the size of the song cache. **Equalizer** has 10 bands and presets.
+
+The local API accepts `GET /api/v1/song`, and `POST` to `/api/v1/play`, `/pause`, `/toggle-play`, `/next`, `/previous`,
+`/seek-to` with `{"seconds": 42}` and `/volume` with `{"volume": 0-100}`.
+
+## Signing in
+
+**Settings → Account → Sign in with Google** opens a small login window. When the sign-in is done, the window closes and
+the app keeps only the `music.youtube.com` session cookies. On Windows they are encrypted with DPAPI, so only your Windows
+user can read them. **Sign out** deletes them. If the window does not work, you can paste the `Cookie` header of a signed-in
+`music.youtube.com` request from your browser's developer tools instead.
+
+## Where things are stored
+
+| What | Windows | Linux |
 | --- | --- | --- |
-| 1 | `ytm-core`: YouTube Music API client (search, home, album, artist, playlist, queue/radio, lyrics, library, ratings) | ✅ first version |
-| 2 | Audio engine: stream resolution through yt-dlp, decoding with symphonia, output with cpal, gapless playback, crossfade, equalizer, loudness normalization | planned |
-| 3 | Google sign-in: a short-lived login window for `accounts.google.com` only; cookies stored encrypted with Windows DPAPI | planned |
-| 4 | Slint interface: home, search, album, artist, playlist, library, now playing, queue, lyrics | planned |
-| 5 | Windows integration and parity: media keys and SMTC, tray, Discord presence, scrobbling, SponsorBlock, updates | planned |
+| Settings | `%APPDATA%\YouTube Music Native\config` | `~/.config/youtubemusicnative` |
+| Account, last session, yt-dlp | `%LOCALAPPDATA%\YouTube Music Native\data` | `~/.local/share/youtubemusicnative` |
+| Song cache | `%LOCALAPPDATA%\YouTube Music Native\cache\songs` | `~/.cache/youtubemusicnative/songs` |
 
 ## Workspace
 
 - `crates/ytm-core`: the API client. It speaks the same InnerTube API as the web player (`WEB_REMIX` client). Parsers are lenient: a layout change drops an item or a field instead of failing the page.
+- `crates/ytm-stream`: finds and downloads the audio stream (InnerTube player API first, yt-dlp as fallback) into the song cache.
+- `crates/ytm-audio`: decoder, mixer (gapless, crossfade, normalization, equalizer) and the audio output thread.
+- `crates/ytm-app`: the desktop app (`youtube-music`).
 - `crates/ytm-cli`: the `ytm` developer tool for trying the client from a terminal.
 
-## Trying it
+## Developer CLI
 
 ```sh
 cargo run -p ytm-cli -- search daft punk --songs
@@ -28,16 +84,16 @@ cargo run -p ytm-cli -- album MPREb_K8qWMWVqXGi
 cargo run -p ytm-cli -- artist UCRr1xG_2WIDs18a6cIiCxeA
 cargo run -p ytm-cli -- queue 4D7u5KF7SP8 --more
 cargo run -p ytm-cli -- lyrics 4D7u5KF7SP8
+cargo run -p ytm-cli -- stream 4D7u5KF7SP8 --download
+cargo run -p ytm-cli -- play 4D7u5KF7SP8
 ```
 
-Add `--json` for the parsed data, `--hl ro --gl RO` for another language and region, and
-`--api https://youtubei.googleapis.com/youtubei/v1/` to use the alternative API host.
-Account commands (`liked`) read a signed-in `Cookie` header from the `YTM_COOKIES` environment variable until the sign-in window exists.
+Add `--json` for the parsed data and `--hl ro --gl RO` for another language and region.
 
 ## Tests
 
-`cargo test` parses responses recorded from the live API (signed out, en/US) in `crates/ytm-core/tests/fixtures`.
-When YouTube changes a layout, record a new response, add it as a fixture and adjust the parser.
+`cargo test` runs the parsers against responses recorded from the live API in `crates/ytm-core/tests/fixtures`, and the
+mixer against short test tones. When YouTube changes a layout, record a new response, add it as a fixture and adjust the parser.
 
 ## Notes
 

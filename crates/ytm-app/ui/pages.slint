@@ -1,7 +1,7 @@
-import { ScrollView, LineEdit, ComboBox, Slider, Button } from "std-widgets.slint";
+import { ScrollView, LineEdit, ComboBox, Button } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Card, TrackRow, Shelf, Store, Actions, Choice } from "store.slint";
-import { Icon, IconButton, Pill, TextButton, Artwork, CardView, TrackRowView, ShelfView, SectionTitle, Spinner, SettingRow, Toggle, Bar } from "widgets.slint";
+import { Icon, IconButton, Pill, TextButton, Artwork, CardView, TrackRowView, ShelfView, SectionTitle, Spinner, SettingRow, Toggle, Bar, GainSlider } from "widgets.slint";
 
 component Page inherits ScrollView {
     in property <length> page-padding: Theme.compact ? 20px : 32px;
@@ -12,6 +12,7 @@ component Page inherits ScrollView {
         padding: root.page-padding;
         padding-bottom: 40px;
         spacing: 28px;
+        alignment: start;
         @children
     }
 }
@@ -371,12 +372,11 @@ export component SettingsPage inherits Page {
         SettingRow {
             title: "Crossfade";
             description: Store.crossfade > 0 ? "Songs blend into each other over " + round(Store.crossfade) + " seconds." : "Off: songs play back to back without a gap.";
-            Slider {
+            Bar {
                 width: 220px;
-                minimum: 0;
-                maximum: 12;
-                value: Store.crossfade;
-                changed(v) => { Actions.set-crossfade(round(v)); }
+                value: Store.crossfade / 12;
+                changed(v) => { Actions.set-crossfade(round(v * 12)); }
+                committed(v) => { Actions.set-crossfade(round(v * 12)); }
             }
         }
         SettingRow {
@@ -437,12 +437,9 @@ export component SettingsPage inherits Page {
                     }
                     HorizontalLayout {
                         alignment: center;
-                        Slider {
-                            orientation: vertical;
-                            minimum: -12;
-                            maximum: 12;
-                            value: -gain;
-                            changed(v) => { Actions.set-eq-band(i, -round(v)); }
+                        GainSlider {
+                            value: gain;
+                            changed(v) => { Actions.set-eq-band(i, v); }
                         }
                     }
                     Text {

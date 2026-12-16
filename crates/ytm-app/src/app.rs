@@ -1017,7 +1017,7 @@ impl App {
             store.set_collection_title(title.into());
             store.set_collection_subtitle(subtitle.into());
             store.set_collection_detail(detail.into());
-            store.set_collection_description(description.into());
+            store.set_collection_description(short_description(&description).into());
             store.set_collection_thumb(views::image(&app.thumbs, &image_url));
             store.set_collection_has_more(continuation.is_some());
             let rows = views::track_rows(&app.thumbs, &tracks, &playing);
@@ -2497,11 +2497,35 @@ fn mark_playing(ui: &AppWindow, video_id: &str) {
     }
 }
 
+/// The first paragraph of a description, cut at a sentence end near 320 characters.
+fn short_description(text: &str) -> String {
+    const LIMIT: usize = 320;
+    let first = text.split("\n").map(str::trim).find(|p| !p.is_empty()).unwrap_or("");
+    if first.chars().count() <= LIMIT {
+        return first.to_string();
+    }
+    let cut: String = first.chars().take(LIMIT).collect();
+    match cut.rfind(". ") {
+        Some(end) if end > LIMIT / 2 => cut[..=end].to_string(),
+        _ => format!("{}…", cut.trim_end()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn file_names_are_safe() {
         assert_eq!(super::safe_file_name("AC/DC - Back: In Black?"), "AC_DC - Back_ In Black_");
         assert_eq!(super::safe_file_name("  dots... "), "dots");
+    }
+
+    #[test]
+    fn descriptions_are_shortened() {
+        assert_eq!(super::short_description("\n First part.\nSecond part."), "First part.");
+        let long = format!("{} Next sentence goes on and on {}", "Word. ".repeat(40), "x".repeat(300));
+        let short = super::short_description(&long);
+        assert!(short.ends_with('.') && short.chars().count() <= 320, "{short}");
+        let one = "a".repeat(400);
+        assert!(super::short_description(&one).ends_with('…'));
     }
 }
