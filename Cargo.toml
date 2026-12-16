@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ytm-core", "crates/ytm-cli", "crates/ytm-audio", "crates/ytm-stream"]
+members = ["crates/ytm-core", "crates/ytm-cli", "crates/ytm-audio", "crates/ytm-stream", "crates/ytm-app"]
 
 [workspace.package]
 version = "0.1.0"

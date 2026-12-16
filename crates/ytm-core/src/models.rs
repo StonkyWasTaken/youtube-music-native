@@ -268,3 +268,11 @@ pub struct Lyrics {
     pub text: String,
     pub source: Option<String>,
 }
+
+/// The signed-in account, for showing its name and photo.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountInfo {
+    pub name: String,
+    pub handle: Option<String>,
+    pub thumbnails: Vec<Thumbnail>,
+}

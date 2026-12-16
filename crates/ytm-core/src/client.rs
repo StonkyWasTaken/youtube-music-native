@@ -339,6 +339,19 @@ impl Client {
         pages::sections_page(&self.browse("FEmusic_history", None).await?)
     }
 
+    pub async fn account(&self) -> Result<AccountInfo> {
+        self.require_sign_in()?;
+        let response = self.call("account/account_menu", json!({}), &[]).await?;
+        let header = response
+            .pointer("/actions/0/openPopupAction/popup/multiPageMenuRenderer/header/activeAccountHeaderRenderer")
+            .ok_or_else(|| crate::error::parse_error("account menu without header"))?;
+        Ok(AccountInfo {
+            name: crate::parse::text(&header["accountName"]).unwrap_or_default(),
+            handle: crate::parse::text(&header["channelHandle"]),
+            thumbnails: crate::parse::thumbnails(&header["accountPhoto"]),
+        })
+    }
+
     pub async fn rate(&self, video_id: &str, rating: Rating) -> Result<()> {
         self.require_sign_in()?;
         let endpoint = match rating {

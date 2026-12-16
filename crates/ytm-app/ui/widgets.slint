@@ -1,0 +1,554 @@
+import { Theme, Icons } from "theme.slint";
+import { Card, TrackRow, Shelf, Store, Actions } from "store.slint";
+
+export component Icon inherits Path {
+    in property <string> icon;
+    in property <color> color: Theme.text;
+    commands: icon;
+    fill: color;
+    stroke-width: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    width: 22px;
+    height: 22px;
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> size: 40px;
+    in property <length> icon-size: 22px;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <bool> filled;
+    in property <string> tooltip;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: filled ? (touch.has-hover ? Theme.accent.brighter(10%) : Theme.accent)
+        : touch.has-hover && enabled ? Theme.surface-hover : transparent;
+    animate background { duration: 120ms; }
+    Icon {
+        icon: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        color: !root.enabled ? Theme.text-faint : root.filled ? Theme.accent-text : root.active ? Theme.accent : Theme.text;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 32px;
+    border-radius: 8px;
+    background: selected ? Theme.text : touch.has-hover ? Theme.surface-hover : Theme.surface;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.text;
+            color: root.selected ? Theme.background : Theme.text;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary;
+    callback clicked();
+    height: 38px;
+    border-radius: 19px;
+    background: primary ? (touch.has-hover ? Theme.accent.brighter(10%) : Theme.accent) : (touch.has-hover ? Theme.surface-hover : Theme.surface);
+    border-width: primary ? 0 : 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": Icon {
+            icon: root.icon;
+            width: 20px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            color: root.primary ? Theme.accent-text : Theme.text;
+        }
+        Text {
+            text: root.text;
+            font-weight: 600;
+            color: root.primary ? Theme.accent-text : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Artwork with a placeholder while the image loads.
+export component Artwork inherits Rectangle {
+    in property <image> source;
+    in property <bool> round;
+    in property <length> radius: Theme.radius * 0.6;
+    border-radius: round ? self.width / 2 : radius;
+    background: Theme.surface;
+    clip: true;
+    if root.source.width == 0: Icon {
+        icon: Icons.note;
+        color: Theme.text-faint;
+        width: min(root.width, root.height) * 0.4;
+        height: min(root.width, root.height) * 0.4;
+    }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: cover;
+    }
+}
+
+export component CardView inherits Rectangle {
+    in property <Card> card;
+    in property <length> size: Theme.card-size;
+    width: size;
+    height: size + 58px;
+    art := Artwork {
+        x: 0;
+        y: 0;
+        width: root.size;
+        height: root.size;
+        source: root.card.thumb;
+        round: root.card.round;
+        radius: Theme.radius;
+    }
+    // Dim and show a play button on hover.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.size;
+        height: root.size;
+        border-radius: art.border-radius;
+        background: touch.has-hover ? #00000050 : transparent;
+        animate background { duration: 150ms; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Actions.open-card(root.card); }
+    }
+    if touch.has-hover && root.card.kind != "artist" && root.card.kind != "page": IconButton {
+        x: root.size - self.width - 10px;
+        y: root.size - self.height - 10px;
+        size: 44px;
+        icon: Icons.play;
+        filled: true;
+        clicked => { Actions.play-card(root.card); }
+    }
+    VerticalLayout {
+        x: 0;
+        y: root.size + 8px;
+        width: root.size;
+        spacing: 2px;
+        Text {
+            text: root.card.title;
+            color: Theme.text;
+            font-size: Theme.font-body;
+            font-weight: 600;
+            overflow: elide;
+            horizontal-alignment: root.card.round ? center : left;
+        }
+        Text {
+            text: root.card.subtitle;
+            color: Theme.text-dim;
+            font-size: Theme.font-small;
+            overflow: elide;
+            horizontal-alignment: root.card.round ? center : left;
+        }
+    }
+}
+
+export component LinkText inherits Text {
+    in property <bool> link;
+    callback clicked();
+    color: link && touch.has-hover ? Theme.text : Theme.text-dim;
+    font-size: Theme.font-small;
+    overflow: elide;
+    touch := TouchArea {
+        enabled: root.link;
+        mouse-cursor: root.link ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TrackRowView inherits Rectangle {
+    in property <TrackRow> track;
+    in property <string> context;
+    in property <bool> show-thumb: true;
+    in property <bool> show-album: true;
+    in property <bool> show-index;
+    in property <bool> queue-mode;
+    height: Theme.compact ? 48px : 56px;
+    border-radius: 8px;
+    background: track.playing ? Theme.surface : touch.has-hover ? Theme.surface : transparent;
+    opacity: track.playable ? 1 : 0.5;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => {
+            if root.queue-mode { Actions.queue-play(root.track.index); } else { Actions.play-track(root.context, root.track.index); }
+        }
+        clicked => {
+            if root.queue-mode { Actions.queue-play(root.track.index); }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        if root.show-index: Rectangle {
+            width: 28px;
+            if !touch.has-hover && !root.track.playing: Text {
+                text: root.track.index + 1;
+                color: Theme.text-dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if touch.has-hover || root.track.playing: IconButton {
+                size: 30px;
+                icon-size: 18px;
+                icon: Icons.play;
+                active: root.track.playing;
+                clicked => { Actions.play-track(root.context, root.track.index); }
+            }
+        }
+        if root.show-thumb: Rectangle {
+            width: self.height;
+            Artwork {
+                width: parent.height - 12px;
+                height: parent.height - 12px;
+                source: root.track.thumb;
+                radius: 4px;
+            }
+            if !root.show-index && (touch.has-hover || root.track.playing): Rectangle {
+                width: parent.height - 12px;
+                height: parent.height - 12px;
+                border-radius: 4px;
+                background: #00000080;
+                Icon {
+                    icon: root.track.playing && Store.playing ? Icons.equalizer : Icons.play;
+                    color: root.track.playing ? Theme.accent : white;
+                    width: 20px;
+                    height: 20px;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if root.queue-mode { Actions.queue-play(root.track.index); } else { Actions.play-track(root.context, root.track.index); }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 3;
+            Text {
+                text: root.track.title;
+                color: root.track.playing ? Theme.accent : Theme.text;
+                font-size: Theme.font-body;
+                font-weight: 500;
+                overflow: elide;
+            }
+            LinkText {
+                text: root.track.artists;
+                link: root.track.artist-id != "";
+                clicked => { Actions.open-artist(root.track.artist-id); }
+            }
+        }
+        if root.show-album && Theme.window-width > 1000px: LinkText {
+            horizontal-stretch: 2;
+            vertical-alignment: center;
+            text: root.track.album;
+            link: root.track.album-id != "";
+            clicked => { Actions.open-album(root.track.album-id); }
+        }
+        if touch.has-hover && !root.queue-mode: HorizontalLayout {
+            spacing: 2px;
+            alignment: center;
+            IconButton {
+                size: 34px;
+                icon-size: 18px;
+                icon: Icons.play-next;
+                y: (parent.height - self.height) / 2;
+                clicked => { Actions.play-next(root.context, root.track.index); }
+            }
+            IconButton {
+                size: 34px;
+                icon-size: 18px;
+                icon: Icons.radio;
+                y: (parent.height - self.height) / 2;
+                clicked => { Actions.start-radio(root.context, root.track.index); }
+            }
+            IconButton {
+                size: 34px;
+                icon-size: 18px;
+                icon: Icons.download;
+                y: (parent.height - self.height) / 2;
+                clicked => { Actions.download-track(root.context, root.track.index); }
+            }
+        }
+        if touch.has-hover && root.queue-mode: IconButton {
+            size: 34px;
+            icon-size: 18px;
+            icon: Icons.close;
+            y: (parent.height - self.height) / 2;
+            clicked => { Actions.queue-remove(root.track.index); }
+        }
+        Text {
+            text: root.track.duration;
+            color: Theme.text-dim;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            min-width: 40px;
+        }
+    }
+}
+
+export component SectionTitle inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> more;
+    callback more-clicked();
+    spacing: 12px;
+    padding-top: 8px;
+    VerticalLayout {
+        alignment: end;
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.text-dim;
+            font-size: Theme.font-small;
+        }
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: Theme.font-heading;
+            font-weight: 700;
+            overflow: elide;
+        }
+    }
+    if root.more: Rectangle {
+        horizontal-stretch: 0;
+        width: 90px;
+        TextButton {
+            text: "More";
+            height: 32px;
+            clicked => { root.more-clicked(); }
+        }
+    }
+}
+
+// A titled row of cards that scrolls sideways, or a short list of songs.
+export component ShelfView inherits VerticalLayout {
+    in property <Shelf> shelf;
+    in property <string> context;
+    in-out property <length> scroll;
+    property <length> row-width: root.shelf.cards.length * (Theme.card-size + 18px);
+    spacing: 12px;
+    HorizontalLayout {
+        spacing: 4px;
+        SectionTitle {
+            horizontal-stretch: 1;
+            title: root.shelf.title;
+            subtitle: root.shelf.subtitle;
+            more: root.shelf.more-id != "";
+            more-clicked => { Actions.open-more(root.shelf.more-id, root.shelf.more-params, root.shelf.title); }
+        }
+        if root.shelf.cards.length > 0: IconButton {
+            icon: Icons.back;
+            size: 34px;
+            icon-size: 18px;
+            y: parent.height - self.height;
+            enabled: root.scroll < 0;
+            clicked => { root.scroll = min(0px, root.scroll + root.width * 0.8); }
+        }
+        if root.shelf.cards.length > 0: IconButton {
+            icon: Icons.forward;
+            size: 34px;
+            icon-size: 18px;
+            y: parent.height - self.height;
+            enabled: root.scroll > root.width - root.row-width;
+            clicked => { root.scroll = max(min(0px, root.width - root.row-width), root.scroll - root.width * 0.8); }
+        }
+    }
+    if root.shelf.tracks.length > 0: Rectangle {
+        property <int> columns: Theme.window-width > 1500px ? 3 : Theme.window-width > 1050px ? 2 : 1;
+        property <int> rows: ceil(root.shelf.tracks.length / columns);
+        property <length> row-height: Theme.compact ? 48px : 56px;
+        height: rows * (row-height + 4px);
+        for track[i] in root.shelf.tracks: TrackRowView {
+            x: floor(i / parent.rows) * (parent.width / parent.columns);
+            y: mod(i, parent.rows) * (parent.row-height + 4px);
+            width: parent.width / parent.columns - 12px;
+            track: track;
+            context: root.context;
+            show-album: false;
+        }
+    }
+    if root.shelf.cards.length > 0: Flickable {
+        height: Theme.card-size + 62px;
+        content-width: row.preferred-width;
+        content-x: root.scroll;
+        animate content-x { duration: 300ms; easing: ease-out; }
+        interactive: true;
+        flicked => { root.scroll = self.content-x; }
+        row := HorizontalLayout {
+            spacing: 18px;
+            for card in root.shelf.cards: CardView {
+                card: card;
+            }
+        }
+    }
+}
+
+export component Spinner inherits Rectangle {
+    in property <length> size: 36px;
+    width: size;
+    height: size;
+    property <duration> t: animation-tick();
+    for i in 8: Rectangle {
+        x: root.size / 2 + cos(i * 45deg) * root.size * 0.36 - 3px;
+        y: root.size / 2 + sin(i * 45deg) * root.size * 0.36 - 3px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.accent;
+        opacity: mod(i - floor(root.t / 100ms), 8) / 8 + 0.15;
+    }
+}
+
+// Clickable, draggable progress bar.
+export component Bar inherits Rectangle {
+    in property <float> value;      // 0..1
+    in property <float> secondary;  // 0..1, e.g. download progress
+    in property <length> thickness: 4px;
+    in property <bool> show-knob: true;
+    in property <color> fill: Theme.accent;
+    callback changed(float);
+    callback committed(float);
+    out property <bool> dragging: touch.pressed;
+    out property <float> drag-value: clamp(touch.mouse-x / self.width, 0, 1);
+    height: 18px;
+    property <float> shown: touch.pressed ? drag-value : value;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: touch.has-hover || touch.pressed ? root.thickness + 2px : root.thickness;
+        border-radius: self.height / 2;
+        background: Theme.border.with-alpha(0.25);
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.secondary, 0, 1);
+            border-radius: parent.border-radius;
+            background: Theme.text.with-alpha(0.25);
+        }
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.shown, 0, 1);
+            border-radius: parent.border-radius;
+            background: root.fill;
+        }
+    }
+    if root.show-knob && (touch.has-hover || touch.pressed): Rectangle {
+        x: root.width * clamp(root.shown, 0, 1) - 7px;
+        y: (root.height - 14px) / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: root.fill;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        moved => {
+            if self.pressed { root.changed(root.drag-value); }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                root.committed(root.drag-value);
+            }
+        }
+        scroll-event(event) => {
+            root.committed(clamp(root.value + (event.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+            accept
+        }
+    }
+}
+
+export component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    min-height: 64px;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    HorizontalLayout {
+        padding: 14px;
+        padding-left: 18px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.font-body;
+                font-weight: 600;
+            }
+            if root.description != "": Text {
+                text: root.description;
+                color: Theme.text-dim;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+    width: 46px;
+    height: 26px;
+    y: 0;
+    border-radius: 13px;
+    background: checked ? Theme.accent : Theme.surface-hover;
+    animate background { duration: 150ms; }
+    Rectangle {
+        x: root.checked ? root.width - self.width - 3px : 3px;
+        animate x { duration: 150ms; easing: ease-out; }
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: white;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}

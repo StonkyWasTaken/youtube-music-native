@@ -1,0 +1,36 @@
+[package]
+name = "ytm-app"
+description = "YouTube Music Native desktop app"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "youtube-music"
+path = "src/main.rs"
+
+[dependencies]
+ytm-core.workspace = true
+ytm-audio = { path = "../ytm-audio" }
+ytm-stream = { path = "../ytm-stream" }
+slint = { version = "1.19", features = ["raw-window-handle-06"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+directories = "6"
+souvlaki = "0.8"
+discord-rich-presence = "1"
+notify-rust = "4"
+raw-window-handle = "0.6"
+wry = "0.53"
+tao = "0.34"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+open = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[build-dependencies]
+slint-build = "1.19"

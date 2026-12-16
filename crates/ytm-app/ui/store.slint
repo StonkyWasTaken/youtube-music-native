@@ -1,0 +1,236 @@
+// Everything the UI shows, set from Rust, and every action it can take.
+
+export struct Card {
+    kind: string,          // song, video, album, playlist, artist, page
+    id: string,            // browse id or video id
+    params: string,
+    title: string,
+    subtitle: string,
+    thumb: image,
+    thumb-url: string,
+    round: bool,
+}
+
+export struct TrackRow {
+    index: int,
+    video-id: string,
+    title: string,
+    artists: string,
+    artist-id: string,
+    album: string,
+    album-id: string,
+    duration: string,
+    thumb: image,
+    thumb-url: string,
+    playing: bool,
+    playable: bool,
+}
+
+export struct Shelf {
+    title: string,
+    subtitle: string,
+    cards: [Card],
+    tracks: [TrackRow],
+    more-id: string,
+    more-params: string,
+}
+
+export struct LyricLine {
+    text: string,
+    time: float,
+}
+
+export struct PluginRow {
+    id: string,
+    name: string,
+    description: string,
+    enabled: bool,
+    category: string,
+}
+
+export struct Choice {
+    id: string,
+    label: string,
+}
+
+export global Store {
+    // Navigation
+    in-out property <string> page: "home";
+    in-out property <bool> can-back;
+    in-out property <bool> can-forward;
+    in-out property <bool> loading;
+    in-out property <string> error;
+    in-out property <string> toast;
+
+    // Home and explore
+    in-out property <[Shelf]> home: [];
+    in-out property <[Choice]> moods: [];
+
+    // Search
+    in-out property <string> query;
+    in-out property <[string]> suggestions: [];
+    in-out property <string> search-filter: "all";
+    in-out property <[Card]> search-top: [];
+    in-out property <[Shelf]> search-shelves: [];
+    in-out property <[TrackRow]> search-tracks: [];
+    in-out property <[Card]> search-cards: [];
+    in-out property <bool> search-has-more;
+
+    // Album or playlist page
+    in-out property <string> collection-kind;
+    in-out property <string> collection-id;
+    in-out property <string> collection-title;
+    in-out property <string> collection-subtitle;
+    in-out property <string> collection-detail;
+    in-out property <string> collection-description;
+    in-out property <image> collection-thumb;
+    in-out property <[TrackRow]> collection-tracks: [];
+    in-out property <bool> collection-has-more;
+
+    // Artist page
+    in-out property <string> artist-id;
+    in-out property <string> artist-name;
+    in-out property <string> artist-detail;
+    in-out property <string> artist-description;
+    in-out property <image> artist-thumb;
+    in-out property <[TrackRow]> artist-songs: [];
+    in-out property <[Shelf]> artist-shelves: [];
+
+    // Shelf page ("more" links, moods, library tabs)
+    in-out property <string> shelf-page-title;
+    in-out property <[Shelf]> shelf-page: [];
+
+    // Account
+    in-out property <bool> signed-in;
+    in-out property <string> account-name;
+    in-out property <image> account-photo;
+    in-out property <string> library-tab: "playlists";
+    in-out property <[Shelf]> library: [];
+
+    // Now playing
+    in-out property <bool> has-track;
+    in-out property <string> now-video-id;
+    in-out property <string> now-title;
+    in-out property <string> now-artists;
+    in-out property <string> now-artist-id;
+    in-out property <string> now-album;
+    in-out property <string> now-album-id;
+    in-out property <image> now-thumb;
+    in-out property <image> now-thumb-large;
+    in-out property <image> ambient;
+    in-out property <bool> playing;
+    in-out property <bool> buffering;
+    in-out property <float> position;   // seconds
+    in-out property <float> duration;   // seconds
+    in-out property <float> download-progress; // 0..1 while fetching
+    in-out property <int> rating;       // 1 liked, -1 disliked, 0 none
+    in-out property <float> volume: 0.8;
+    in-out property <bool> muted;
+    in-out property <bool> shuffle;
+    in-out property <int> repeat;       // 0 off, 1 all, 2 one
+    in-out property <[TrackRow]> queue: [];
+    in-out property <int> queue-index;
+    in-out property <string> queue-source;
+    in-out property <string> side-tab: "queue"; // queue, lyrics
+    in-out property <bool> side-open;
+
+    // Lyrics
+    in-out property <[LyricLine]> lyrics: [];
+    in-out property <bool> lyrics-synced;
+    in-out property <int> lyrics-line: -1;
+    in-out property <string> lyrics-plain;
+    in-out property <string> lyrics-source;
+    in-out property <bool> lyrics-loading;
+
+    // Settings
+    in-out property <[Choice]> themes: [];
+    in-out property <string> theme: "midnight";
+    in-out property <[Choice]> layouts: [];
+    in-out property <string> layout: "classic";
+    in-out property <bool> album-color;
+    in-out property <float> crossfade;
+    in-out property <bool> normalize;
+    in-out property <bool> mono;
+    in-out property <bool> eq-enabled;
+    in-out property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    in-out property <[Choice]> eq-presets: [];
+    in-out property <string> eq-preset;
+    in-out property <[PluginRow]> plugins: [];
+    in-out property <string> language: "en";
+    in-out property <string> region: "US";
+    in-out property <string> cache-info;
+    in-out property <string> version;
+    in-out property <string> listenbrainz-token;
+    in-out property <[Choice]> sponsor-categories: [];
+    in-out property <int> sleep-minutes;
+    in-out property <string> sleep-label;
+    in-out property <string> clock;
+    in-out property <string> api-info;
+}
+
+export global Actions {
+    // Navigation
+    callback go(string /* page */);
+    callback back();
+    callback forward();
+    callback open-card(Card);
+    callback play-card(Card);
+    callback open-album(string);
+    callback open-artist(string);
+    callback open-more(string /* browse id */, string /* params */, string /* title */);
+    callback retry();
+
+    // Search
+    callback search(string);
+    callback search-edited(string);
+    callback search-filter(string);
+    callback search-more();
+
+    // Track lists: context ("search", "collection", "artist", "queue", "shelf:<n>") and index
+    callback play-track(string, int);
+    callback play-next(string, int);
+    callback add-to-queue(string, int);
+    callback start-radio(string, int);
+    callback download-track(string, int);
+    callback play-all(bool /* shuffle */);
+    callback load-more();
+
+    // Player
+    callback toggle-play();
+    callback next();
+    callback previous();
+    callback seek(float);
+    callback set-volume(float);
+    callback toggle-mute();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback rate(int);
+    callback queue-play(int);
+    callback queue-remove(int);
+    callback queue-clear();
+    callback lyrics-seek(int);
+    callback open-now-playing();
+
+    // Account
+    callback sign-in();
+    callback sign-out();
+    callback library-tab(string);
+
+    // Settings
+    callback set-theme(string);
+    callback set-layout(string);
+    callback set-album-color(bool);
+    callback set-crossfade(float);
+    callback set-normalize(bool);
+    callback set-mono(bool);
+    callback set-eq-enabled(bool);
+    callback set-eq-band(int, float);
+    callback set-eq-preset(string);
+    callback set-plugin(string, bool);
+    callback set-language(string, string);
+    callback set-listenbrainz(string);
+    callback set-sleep(int);
+    callback clear-cache();
+    callback open-folder(string);
+    callback paste-cookies(string);
+}

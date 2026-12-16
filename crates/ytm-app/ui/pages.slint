@@ -1,0 +1,517 @@
+import { ScrollView, LineEdit, ComboBox, Slider, Button } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Card, TrackRow, Shelf, Store, Actions, Choice } from "store.slint";
+import { Icon, IconButton, Pill, TextButton, Artwork, CardView, TrackRowView, ShelfView, SectionTitle, Spinner, SettingRow, Toggle, Bar } from "widgets.slint";
+
+component Page inherits ScrollView {
+    in property <length> page-padding: Theme.compact ? 20px : 32px;
+    content-width: self.visible-width;
+    content-height: max(content.preferred-height, self.visible-height);
+    content := VerticalLayout {
+        width: root.visible-width;
+        padding: root.page-padding;
+        padding-bottom: 40px;
+        spacing: 28px;
+        @children
+    }
+}
+
+component Message inherits VerticalLayout {
+    in property <string> text;
+    in property <bool> retry;
+    alignment: center;
+    spacing: 16px;
+    padding: 60px;
+    Text {
+        text: root.text;
+        color: Theme.text-dim;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    if root.retry: HorizontalLayout {
+        alignment: center;
+        TextButton {
+            text: "Try again";
+            clicked => { Actions.retry(); }
+        }
+    }
+}
+
+export component HomePage inherits Page {
+    if Store.moods.length > 0: HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        for mood in Store.moods: Pill {
+            text: mood.label;
+            clicked => { Actions.open-more(mood.id, "", mood.label); }
+        }
+    }
+    for shelf[i] in Store.home: ShelfView {
+        shelf: shelf;
+        context: "home:" + i;
+    }
+    if Store.home.length == 0 && !Store.loading: Message {
+        text: Store.error != "" ? Store.error : "Nothing here yet.";
+        retry: Store.error != "";
+    }
+}
+
+export component SearchPage inherits Page {
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Pill { text: "All"; selected: Store.search-filter == "all"; clicked => { Actions.search-filter("all"); } }
+        Pill { text: "Songs"; selected: Store.search-filter == "songs"; clicked => { Actions.search-filter("songs"); } }
+        Pill { text: "Videos"; selected: Store.search-filter == "videos"; clicked => { Actions.search-filter("videos"); } }
+        Pill { text: "Albums"; selected: Store.search-filter == "albums"; clicked => { Actions.search-filter("albums"); } }
+        Pill { text: "Artists"; selected: Store.search-filter == "artists"; clicked => { Actions.search-filter("artists"); } }
+        Pill { text: "Playlists"; selected: Store.search-filter == "playlists"; clicked => { Actions.search-filter("playlists"); } }
+    }
+    if Store.search-top.length > 0: VerticalLayout {
+        spacing: 12px;
+        SectionTitle { title: "Top result"; }
+        for card in Store.search-top: Rectangle {
+            height: 132px;
+            border-radius: Theme.radius;
+            background: top-touch.has-hover ? Theme.surface-hover : Theme.surface;
+            top-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Actions.open-card(card); }
+            }
+            HorizontalLayout {
+                padding: 16px;
+                spacing: 20px;
+                Artwork {
+                    width: 100px;
+                    height: 100px;
+                    source: card.thumb;
+                    round: card.round;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Text { text: card.title; color: Theme.text; font-size: Theme.font-heading; font-weight: 700; overflow: elide; }
+                    Text { text: card.subtitle; color: Theme.text-dim; overflow: elide; }
+                }
+                if card.kind != "artist" && card.kind != "page": IconButton {
+                    y: (parent.height - self.height) / 2;
+                    size: 52px;
+                    icon: Icons.play;
+                    filled: true;
+                    clicked => { Actions.play-card(card); }
+                }
+            }
+        }
+    }
+    for shelf[i] in Store.search-shelves: ShelfView {
+        shelf: shelf;
+        context: "search-shelf:" + i;
+    }
+    if Store.search-tracks.length > 0: VerticalLayout {
+        spacing: 2px;
+        for track in Store.search-tracks: TrackRowView {
+            track: track;
+            context: "search";
+        }
+    }
+    if Store.search-cards.length > 0: Rectangle {
+        property <int> columns: max(1, floor((self.width + 18px) / (Theme.card-size + 18px)));
+        height: ceil(Store.search-cards.length / columns) * (Theme.card-size + 76px);
+        for card[i] in Store.search-cards: CardView {
+            x: mod(i, parent.columns) * (Theme.card-size + 18px);
+            y: floor(i / parent.columns) * (Theme.card-size + 76px);
+            card: card;
+        }
+    }
+    if Store.search-has-more: HorizontalLayout {
+        alignment: center;
+        TextButton { text: "Load more"; clicked => { Actions.search-more(); } }
+    }
+    if Store.search-top.length == 0 && Store.search-shelves.length == 0 && Store.search-tracks.length == 0 && Store.search-cards.length == 0 && !Store.loading: Message {
+        text: Store.error != "" ? Store.error : "No results for \"" + Store.query + "\".";
+        retry: true;
+    }
+}
+
+export component CollectionPage inherits Page {
+    HorizontalLayout {
+        spacing: 28px;
+        Artwork {
+            width: Theme.compact ? 160px : 220px;
+            height: self.width;
+            source: Store.collection-thumb;
+            radius: Theme.radius;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 8px;
+            Text {
+                text: Store.collection-title;
+                color: Theme.text;
+                font-size: Theme.font-hero;
+                font-weight: 800;
+                wrap: word-wrap;
+            }
+            Text { text: Store.collection-subtitle; color: Theme.text-dim; font-size: Theme.font-title; overflow: elide; }
+            Text { text: Store.collection-detail; color: Theme.text-faint; font-size: Theme.font-small; }
+            if Store.collection-description != "": Text {
+                text: Store.collection-description;
+                color: Theme.text-dim;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+                max-height: 60px;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                padding-top: 8px;
+                TextButton { text: "Play"; icon: Icons.play; primary: true; clicked => { Actions.play-all(false); } }
+                TextButton { text: "Shuffle"; icon: Icons.shuffle; clicked => { Actions.play-all(true); } }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 2px;
+        for track in Store.collection-tracks: TrackRowView {
+            track: track;
+            context: "collection";
+            show-index: Store.collection-kind == "album";
+            show-thumb: Store.collection-kind != "album";
+            show-album: Store.collection-kind != "album";
+        }
+    }
+    if Store.collection-has-more: HorizontalLayout {
+        alignment: center;
+        TextButton { text: "Load more"; clicked => { Actions.load-more(); } }
+    }
+}
+
+export component ArtistPage inherits Page {
+    page-padding: 0;
+    Rectangle {
+        height: 300px;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: Store.artist-thumb;
+            image-fit: cover;
+            opacity: 0.55;
+        }
+        Rectangle {
+            background: @linear-gradient(180deg, transparent 30%, Theme.background 100%);
+        }
+        VerticalLayout {
+            padding: 32px;
+            alignment: end;
+            spacing: 10px;
+            Text { text: Store.artist-name; color: Theme.text; font-size: 52px; font-weight: 800; overflow: elide; }
+            Text { text: Store.artist-detail; color: Theme.text-dim; }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                TextButton { text: "Shuffle"; icon: Icons.shuffle; primary: true; clicked => { Actions.play-all(true); } }
+                TextButton { text: "Radio"; icon: Icons.radio; clicked => { Actions.start-radio("artist", 0); } }
+            }
+        }
+    }
+    VerticalLayout {
+        padding-left: 32px;
+        padding-right: 32px;
+        spacing: 28px;
+        if Store.artist-songs.length > 0: VerticalLayout {
+            spacing: 4px;
+            SectionTitle { title: "Songs"; }
+            for track in Store.artist-songs: TrackRowView { track: track; context: "artist"; }
+        }
+        for shelf[i] in Store.artist-shelves: ShelfView {
+            shelf: shelf;
+            context: "artist-shelf:" + i;
+        }
+        if Store.artist-description != "": VerticalLayout {
+            spacing: 8px;
+            SectionTitle { title: "About"; }
+            Text { text: Store.artist-description; color: Theme.text-dim; wrap: word-wrap; }
+        }
+    }
+}
+
+export component ShelfPage inherits Page {
+    Text { text: Store.shelf-page-title; color: Theme.text; font-size: Theme.font-hero; font-weight: 800; }
+    for shelf[i] in Store.shelf-page: VerticalLayout {
+        spacing: 12px;
+        if shelf.title != "" && Store.shelf-page.length > 1: SectionTitle { title: shelf.title; }
+        if shelf.tracks.length > 0: VerticalLayout {
+            spacing: 2px;
+            for track in shelf.tracks: TrackRowView { track: track; context: "shelf:" + i; }
+        }
+        if shelf.cards.length > 0: Rectangle {
+            property <int> columns: max(1, floor((self.width + 18px) / (Theme.card-size + 18px)));
+            height: ceil(shelf.cards.length / columns) * (Theme.card-size + 76px);
+            for card[j] in shelf.cards: CardView {
+                x: mod(j, parent.columns) * (Theme.card-size + 18px);
+                y: floor(j / parent.columns) * (Theme.card-size + 76px);
+                card: card;
+            }
+        }
+    }
+    if Store.shelf-page.length == 0 && !Store.loading: Message {
+        text: Store.error != "" ? Store.error : "Nothing here.";
+        retry: Store.error != "";
+    }
+}
+
+export component LibraryPage inherits Page {
+    Text { text: "Library"; color: Theme.text; font-size: Theme.font-hero; font-weight: 800; }
+    if !Store.signed-in: VerticalLayout {
+        spacing: 16px;
+        alignment: start;
+        Text {
+            text: "Sign in with your Google account to see your playlists, albums, artists, liked songs and history.";
+            color: Theme.text-dim;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Sign in"; icon: Icons.account; primary: true; clicked => { Actions.sign-in(); } }
+        }
+    }
+    if Store.signed-in: HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Pill { text: "Playlists"; selected: Store.library-tab == "playlists"; clicked => { Actions.library-tab("playlists"); } }
+        Pill { text: "Liked songs"; selected: Store.library-tab == "liked"; clicked => { Actions.library-tab("liked"); } }
+        Pill { text: "Albums"; selected: Store.library-tab == "albums"; clicked => { Actions.library-tab("albums"); } }
+        Pill { text: "Artists"; selected: Store.library-tab == "artists"; clicked => { Actions.library-tab("artists"); } }
+        Pill { text: "History"; selected: Store.library-tab == "history"; clicked => { Actions.library-tab("history"); } }
+    }
+    if Store.signed-in: VerticalLayout {
+        spacing: 24px;
+        for shelf[i] in Store.library: VerticalLayout {
+            spacing: 12px;
+            if shelf.title != "" && Store.library.length > 1: SectionTitle { title: shelf.title; }
+            if shelf.tracks.length > 0: VerticalLayout {
+                spacing: 2px;
+                for track in shelf.tracks: TrackRowView { track: track; context: "library:" + i; }
+            }
+            if shelf.cards.length > 0: Rectangle {
+                property <int> columns: max(1, floor((self.width + 18px) / (Theme.card-size + 18px)));
+                height: ceil(shelf.cards.length / columns) * (Theme.card-size + 76px);
+                for card[j] in shelf.cards: CardView {
+                    x: mod(j, parent.columns) * (Theme.card-size + 18px);
+                    y: floor(j / parent.columns) * (Theme.card-size + 76px);
+                    card: card;
+                }
+            }
+        }
+        if Store.library.length == 0 && !Store.loading: Message {
+            text: Store.error != "" ? Store.error : "Nothing in your library yet.";
+            retry: Store.error != "";
+        }
+    }
+}
+
+component ChoiceRow inherits HorizontalLayout {
+    in property <[Choice]> choices;
+    in property <string> selected;
+    callback picked(string);
+    spacing: 8px;
+    alignment: start;
+    for choice in root.choices: Pill {
+        text: choice.label;
+        selected: choice.id == root.selected;
+        clicked => { root.picked(choice.id); }
+    }
+}
+
+export component SettingsPage inherits Page {
+    in-out property <string> tab: "general";
+    Text { text: "Settings"; color: Theme.text; font-size: Theme.font-hero; font-weight: 800; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Pill { text: "Appearance"; selected: root.tab == "general"; clicked => { root.tab = "general"; } }
+        Pill { text: "Playback"; selected: root.tab == "playback"; clicked => { root.tab = "playback"; } }
+        Pill { text: "Equalizer"; selected: root.tab == "eq"; clicked => { root.tab = "eq"; } }
+        Pill { text: "Plugins"; selected: root.tab == "plugins"; clicked => { root.tab = "plugins"; } }
+        Pill { text: "Account"; selected: root.tab == "account"; clicked => { root.tab = "account"; } }
+        Pill { text: "About"; selected: root.tab == "about"; clicked => { root.tab = "about"; } }
+    }
+    if root.tab == "general": VerticalLayout {
+        spacing: 10px;
+        SettingRow {
+            title: "Theme";
+            description: "Colors of the whole app.";
+            ChoiceRow { choices: Store.themes; selected: Store.theme; picked(id) => { Actions.set-theme(id); } }
+        }
+        SettingRow {
+            title: "Layout";
+            description: "Classic has a full sidebar; Compact uses icons and smaller artwork; Focus hides the sidebar and shows big artwork.";
+            ChoiceRow { choices: Store.layouts; selected: Store.layout; picked(id) => { Actions.set-layout(id); } }
+        }
+        SettingRow {
+            title: "Album color";
+            description: "Tint the accent color from the artwork of the song that is playing.";
+            Toggle { checked: Store.album-color; toggled(v) => { Actions.set-album-color(v); } }
+        }
+        SettingRow {
+            title: "Content language and region";
+            description: "Language of titles and the country whose charts and recommendations you see. Current: " + Store.language + " / " + Store.region;
+            HorizontalLayout {
+                spacing: 8px;
+                Pill { text: "English / US"; selected: Store.language == "en" && Store.region == "US"; clicked => { Actions.set-language("en", "US"); } }
+                Pill { text: "Română / RO"; selected: Store.language == "ro" && Store.region == "RO"; clicked => { Actions.set-language("ro", "RO"); } }
+                Pill { text: "English / RO"; selected: Store.language == "en" && Store.region == "RO"; clicked => { Actions.set-language("en", "RO"); } }
+            }
+        }
+    }
+    if root.tab == "playback": VerticalLayout {
+        spacing: 10px;
+        SettingRow {
+            title: "Crossfade";
+            description: Store.crossfade > 0 ? "Songs blend into each other over " + round(Store.crossfade) + " seconds." : "Off: songs play back to back without a gap.";
+            Slider {
+                width: 220px;
+                minimum: 0;
+                maximum: 12;
+                value: Store.crossfade;
+                changed(v) => { Actions.set-crossfade(round(v)); }
+            }
+        }
+        SettingRow {
+            title: "Normalize volume";
+            description: "Turns loud songs down to the same level, using YouTube's loudness data.";
+            Toggle { checked: Store.normalize; toggled(v) => { Actions.set-normalize(v); } }
+        }
+        SettingRow {
+            title: "Mono audio";
+            description: "Plays the same sound in both ears.";
+            Toggle { checked: Store.mono; toggled(v) => { Actions.set-mono(v); } }
+        }
+        SettingRow {
+            title: "Sleep timer";
+            description: Store.sleep-label != "" ? Store.sleep-label : "Pause playback after a while.";
+            HorizontalLayout {
+                spacing: 6px;
+                Pill { text: "Off"; selected: Store.sleep-minutes == 0; clicked => { Actions.set-sleep(0); } }
+                Pill { text: "15 min"; selected: Store.sleep-minutes == 15; clicked => { Actions.set-sleep(15); } }
+                Pill { text: "30 min"; selected: Store.sleep-minutes == 30; clicked => { Actions.set-sleep(30); } }
+                Pill { text: "1 h"; selected: Store.sleep-minutes == 60; clicked => { Actions.set-sleep(60); } }
+                Pill { text: "End of song"; selected: Store.sleep-minutes == -1; clicked => { Actions.set-sleep(-1); } }
+            }
+        }
+        SettingRow {
+            title: "Song cache";
+            description: Store.cache-info;
+            HorizontalLayout {
+                spacing: 8px;
+                TextButton { text: "Open folder"; clicked => { Actions.open-folder("cache"); } }
+                TextButton { text: "Clear"; clicked => { Actions.clear-cache(); } }
+            }
+        }
+    }
+    if root.tab == "eq": VerticalLayout {
+        spacing: 16px;
+        SettingRow {
+            title: "Equalizer";
+            description: "Ten bands from 31 Hz to 16 kHz.";
+            Toggle { checked: Store.eq-enabled; toggled(v) => { Actions.set-eq-enabled(v); } }
+        }
+        ChoiceRow { choices: Store.eq-presets; selected: Store.eq-preset; picked(id) => { Actions.set-eq-preset(id); } }
+        Rectangle {
+            height: 280px;
+            border-radius: Theme.radius;
+            background: Theme.surface;
+            opacity: Store.eq-enabled ? 1 : 0.5;
+            HorizontalLayout {
+                padding: 20px;
+                spacing: 8px;
+                for gain[i] in Store.eq-gains: VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: (gain > 0 ? "+" : "") + round(gain) + " dB";
+                        color: Theme.text-dim;
+                        font-size: Theme.font-small;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        Slider {
+                            orientation: vertical;
+                            minimum: -12;
+                            maximum: 12;
+                            value: -gain;
+                            changed(v) => { Actions.set-eq-band(i, -round(v)); }
+                        }
+                    }
+                    Text {
+                        text: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"][i];
+                        color: Theme.text;
+                        font-size: Theme.font-small;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+    if root.tab == "plugins": VerticalLayout {
+        spacing: 10px;
+        Text {
+            text: "Plugins run inside the app. Turn on what you want; changes apply at once.";
+            color: Theme.text-dim;
+            wrap: word-wrap;
+        }
+        for plugin in Store.plugins: SettingRow {
+            title: plugin.name;
+            description: plugin.description;
+            Toggle { checked: plugin.enabled; toggled(v) => { Actions.set-plugin(plugin.id, v); } }
+        }
+        SettingRow {
+            title: "ListenBrainz token";
+            description: "Used by the scrobbler. Find it at listenbrainz.org → Settings.";
+            LineEdit {
+                width: 280px;
+                text: Store.listenbrainz-token;
+                placeholder-text: "token";
+                input-type: password;
+                accepted(t) => { Actions.set-listenbrainz(t); }
+                edited(t) => { Actions.set-listenbrainz(t); }
+            }
+        }
+        if Store.api-info != "": Text { text: Store.api-info; color: Theme.text-faint; font-size: Theme.font-small; wrap: word-wrap; }
+    }
+    if root.tab == "account": VerticalLayout {
+        spacing: 10px;
+        SettingRow {
+            title: Store.signed-in ? "Signed in" + (Store.account-name != "" ? " as " + Store.account-name : "") : "Not signed in";
+            description: Store.signed-in
+                ? "Your cookies are stored encrypted for your Windows user only."
+                : "Signing in opens a Google window. The app keeps only the music.youtube.com session cookies.";
+            if !Store.signed-in: TextButton { text: "Sign in"; primary: true; clicked => { Actions.sign-in(); } }
+            if Store.signed-in: TextButton { text: "Sign out"; clicked => { Actions.sign-out(); } }
+        }
+        SettingRow {
+            title: "Sign in with cookies";
+            description: "If the Google window does not work, paste the Cookie header of a signed-in music.youtube.com request (from the browser's developer tools).";
+            LineEdit {
+                width: 280px;
+                placeholder-text: "SAPISID=…; __Secure-3PAPISID=…";
+                input-type: password;
+                accepted(t) => { Actions.paste-cookies(t); }
+            }
+        }
+    }
+    if root.tab == "about": VerticalLayout {
+        spacing: 10px;
+        SettingRow {
+            title: "YouTube Music Native " + Store.version;
+            description: "A native player for YouTube Music written in Rust with Slint. Audio is decoded locally; there is no browser inside.";
+            TextButton { text: "Data folder"; clicked => { Actions.open-folder("data"); } }
+        }
+        SettingRow {
+            title: "Keyboard";
+            description: "Space play/pause · ← → seek 10 s · Ctrl+← → previous/next · ↑ ↓ volume · Ctrl+F search · Ctrl+L like · Esc back";
+        }
+    }
+}
