@@ -4,6 +4,7 @@
 use crate::plugins::{self, discord::Discord, lyrics, scrobble, sponsorblock};
 use crate::queue::{PlayQueue, Repeat};
 use crate::settings::{Paths, Settings, PLUGINS};
+use crate::sync::Mutex;
 use crate::thumbs::{self, Pixels, Thumbs};
 use crate::update;
 use crate::views::{self, model, CARD_PX, LARGE_PX, ROW_PX};
@@ -11,7 +12,7 @@ use crate::{account, login, Actions, AppWindow, Card, Choice, LyricLine, PluginR
 use serde::{Deserialize, Serialize};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Weak};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use ytm_audio::{Event, Player, PlayerState, Source, TrackRequest};
 use ytm_core::{BrowseLink, Client, Cookies, Item, SearchFilter, Section, Track};
@@ -1521,6 +1522,8 @@ impl App {
             now.errors
         };
         self.toast(format!("Cannot play {title}: {error}"));
+        // The previous song would otherwise keep playing under the new title.
+        self.player.stop();
         self.ui(|ui| ui.global::<Store>().set_buffering(false));
         if errors < 5 {
             let app = self.clone();

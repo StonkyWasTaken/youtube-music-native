@@ -8,6 +8,7 @@ mod login;
 mod plugins;
 mod queue;
 mod settings;
+mod sync;
 mod thumbs;
 mod update;
 mod views;

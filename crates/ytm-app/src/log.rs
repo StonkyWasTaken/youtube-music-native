@@ -21,7 +21,8 @@ pub fn init(path: &Path) {
         write(&format!("PANIC: {info}"));
         default(info);
     }));
-    write(&format!("YouTube Music Native {} on {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
+    let build = option_env!("YTM_BUILD").filter(|b| !b.is_empty()).map(|b| format!(" build {b}")).unwrap_or_default();
+    write(&format!("YouTube Music Native {}{build} on {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
 }
 
 pub fn write(message: &str) {
@@ -59,7 +60,7 @@ pub fn watch_ui() -> slint::Timer {
                 let beat = BEAT.load(Ordering::Relaxed);
                 let stalled = beat > 0 && now.saturating_sub(beat) > 3000;
                 if stalled && !reported {
-                    write(&format!("UI thread not responding for {} ms", now - beat));
+                    write(&format!("UI thread not responding for {} ms. Locks:\n{}", now - beat, crate::sync::report()));
                     reported = true;
                 } else if !stalled && reported {
                     write("UI thread responding again");
