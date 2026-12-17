@@ -108,6 +108,19 @@ fn playlist_page() {
 }
 
 #[test]
+fn own_playlist_with_an_editable_header() {
+    // Playlists you made wrap the header: { musicEditablePlaylistDetailHeaderRenderer: { header: {...}, editHeader: {...} } }.
+    let mut response = load("playlist");
+    let slot =
+        response.pointer_mut("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0").unwrap();
+    let inner = slot.take();
+    *slot = serde_json::json!({ "musicEditablePlaylistDetailHeaderRenderer": { "header": inner, "editHeader": { "musicPlaylistEditHeaderRenderer": {} } } });
+    let playlist = raw::playlist("VLPL5A-FXHBxgj3Gfluaje-MuhXC5iBsZF5w", &response).unwrap();
+    assert_eq!(playlist.title, "Daft Punk Greatest Hits");
+    assert_eq!(playlist.tracks.len(), 50);
+}
+
+#[test]
 fn artist_page() {
     let artist = raw::artist("UCRr1xG_2WIDs18a6cIiCxeA", &load("artist")).unwrap();
     assert_eq!(artist.name, "Daft Punk");

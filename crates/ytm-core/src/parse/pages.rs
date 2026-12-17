@@ -38,10 +38,13 @@ pub(crate) fn section(wrapper: &Value) -> Option<Section> {
 
 fn header_of(response: &Value) -> &Value {
     let in_tab = at(response, "/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0");
-    if !in_tab.is_null() {
-        return single(in_tab).map(|(_, v)| v).unwrap_or(&Value::Null);
+    let header = if in_tab.is_null() { &response["header"] } else { in_tab };
+    let header = single(header).map(|(_, v)| v).unwrap_or(&Value::Null);
+    // Your own playlists wrap the usual header in an editable one.
+    match header.get("header").and_then(|h| single(h)) {
+        Some((_, inner)) if header.get("title").is_none() => inner,
+        _ => header,
     }
-    single(&response["header"]).map(|(_, v)| v).unwrap_or(&Value::Null)
 }
 
 fn secondary_shelf(response: &Value) -> &Value {
