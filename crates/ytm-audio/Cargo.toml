@@ -11,3 +11,6 @@ cpal = "0.15"
 rubato = "0.16"
 crossbeam-channel = "0.5"
 thiserror.workspace = true
+
+[dev-dependencies]
+ytm-stream = { path = "../ytm-stream" }

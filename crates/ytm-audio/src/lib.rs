@@ -33,6 +33,24 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Source {
     File(PathBuf),
     Memory(Arc<[u8]>),
+    /// Read through readers the source hands out, such as a download that is
+    /// still arriving. Reads may block until the bytes are there.
+    Stream(Arc<dyn StreamSource>),
+}
+
+/// Anything the decoder can read from and seek in.
+pub trait ReadSeek: std::io::Read + std::io::Seek + Send + Sync {}
+impl<T: std::io::Read + std::io::Seek + Send + Sync> ReadSeek for T {}
+
+/// Hands out readers over the same encoded audio.
+pub trait StreamSource: Send + Sync + std::fmt::Debug {
+    /// A new reader at the start.
+    fn reader(&self) -> Box<dyn ReadSeek>;
+    /// Total size in bytes, when known.
+    fn byte_len(&self) -> Option<u64>;
+    /// Whether every byte is there. Until then the decoder reads front to
+    /// back, so it never waits on parts far ahead.
+    fn is_complete(&self) -> bool;
 }
 
 /// A track handed to the player.

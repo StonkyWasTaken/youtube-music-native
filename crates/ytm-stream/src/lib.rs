@@ -4,6 +4,7 @@
 //! programs) and falls back to yt-dlp. Audio is AAC in MP4 (itag 140, about
 //! 128 kbps), which the audio engine decodes natively.
 
+mod download;
 mod innertube;
 pub mod ytdlp;
 
@@ -11,8 +12,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tokio::io::AsyncWriteExt;
 
+pub use download::{Buffer, Reader, Status};
 pub use innertube::parse as parse_player;
 pub use ytdlp::Tools;
 
@@ -159,6 +160,35 @@ pub struct Fetched {
     pub duration: Option<f64>,
 }
 
+/// Where to read a song that is ready to start.
+#[derive(Clone, Debug)]
+pub enum Audio {
+    /// Complete in the cache.
+    File(PathBuf),
+    /// Still downloading; read it through [`Buffer::reader`].
+    Stream(Arc<Buffer>),
+}
+
+/// A song that can start playing, possibly before its download finished.
+#[derive(Clone, Debug)]
+pub struct Opened {
+    /// Where the audio came from: "cache", "player API" or "yt-dlp".
+    pub source: &'static str,
+    pub audio: Audio,
+    pub gain_db: f32,
+    pub duration: Option<f64>,
+}
+
+/// Receives (bytes done, total bytes) while a song downloads.
+pub type Progress = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
+struct Active {
+    buffer: Arc<Buffer>,
+    source: &'static str,
+    gain_db: f32,
+    duration: Option<f64>,
+}
+
 /// Looks up and downloads songs. Share it behind an `Arc`.
 pub struct Streams {
     http: reqwest::Client,
@@ -168,14 +198,13 @@ pub struct Streams {
     /// Loudness of cached songs, so a cache hit needs no lookup.
     gains: std::sync::Mutex<HashMap<String, (f32, Option<f64>)>>,
     in_flight: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    active: std::sync::Mutex<HashMap<String, Arc<Active>>>,
 }
-
-const CHUNK: u64 = 2 * 1024 * 1024;
 
 impl Streams {
     /// `tools_dir` holds yt-dlp and Deno; `cache` holds downloaded songs.
     pub fn new(tools_dir: impl Into<PathBuf>, cache: Cache) -> Result<Self> {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).build()?;
+        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).build()?;
         let gains = load_gains(cache.dir());
         Ok(Self {
             tools: Tools::new(tools_dir, http.clone()),
@@ -184,6 +213,7 @@ impl Streams {
             cookies_file: Default::default(),
             gains: std::sync::Mutex::new(gains),
             in_flight: Default::default(),
+            active: Default::default(),
         })
     }
 
@@ -194,6 +224,11 @@ impl Streams {
     /// A Netscape cookies file for yt-dlp, for songs that need sign-in.
     pub fn set_cookies_file(&self, path: Option<PathBuf>) {
         *self.cookies_file.lock().unwrap() = path;
+    }
+
+    /// Whether any song is downloading now.
+    pub fn is_downloading(&self) -> bool {
+        !self.active.lock().unwrap().is_empty()
     }
 
     /// Finds the stream for a song without downloading it.
@@ -217,125 +252,182 @@ impl Streams {
 
     /// Returns the cached file for a song, downloading it first if needed.
     /// `progress` receives (bytes done, total bytes).
-    pub async fn fetch(&self, video_id: &str, progress: impl Fn(u64, u64)) -> Result<Fetched> {
+    pub async fn fetch(self: &Arc<Self>, video_id: &str, progress: impl Fn(u64, u64) + Send + Sync + 'static) -> Result<Fetched> {
+        let opened = self.open(video_id, Arc::new(progress)).await?;
+        let path = match &opened.audio {
+            Audio::File(path) => path.clone(),
+            Audio::Stream(buffer) => match buffer.finished().await {
+                Status::Saved => self.cache.path(video_id),
+                Status::Failed(e) => return Err(Error::Download(e)),
+                Status::Downloading { .. } => return Err(Error::Download("download stopped".into())),
+            },
+        };
+        Ok(Fetched { source: opened.source, path, gain_db: opened.gain_db, duration: opened.duration })
+    }
+
+    /// Gets a song ready to play: from the cache, or as soon as the start of
+    /// its download arrived. The rest keeps downloading in the background
+    /// and goes into the cache.
+    pub async fn open(self: &Arc<Self>, video_id: &str, progress: Progress) -> Result<Opened> {
         let gate = self.in_flight.lock().await.entry(video_id.to_owned()).or_default().clone();
         let result = {
             let _guard = gate.lock().await;
-            self.fetch_locked(video_id, &progress).await
+            self.open_locked(video_id, progress).await
         };
         self.in_flight.lock().await.remove(video_id);
         result
     }
 
-    async fn fetch_locked(&self, video_id: &str, progress: &impl Fn(u64, u64)) -> Result<Fetched> {
+    async fn open_locked(self: &Arc<Self>, video_id: &str, progress: Progress) -> Result<Opened> {
         let path = self.cache.path(video_id);
         if self.cache.get(video_id).is_some() {
             let known = self.gains.lock().unwrap().get(video_id).copied();
-            if let Some((gain_db, duration)) = known {
-                return Ok(Fetched { source: "cache", path, gain_db, duration });
-            }
+            let (gain_db, duration) = match known {
+                Some(known) => known,
+                None => match self.resolve(video_id).await {
+                    Ok(info) => {
+                        let known = (info.normalization_gain_db(), info.duration);
+                        self.remember_gain(video_id, known);
+                        known
+                    }
+                    Err(_) => (0.0, None),
+                },
+            };
+            return Ok(Opened { source: "cache", audio: Audio::File(path), gain_db, duration });
+        }
+        let running = self.active.lock().unwrap().get(video_id).cloned();
+        if let Some(active) = running {
+            return Ok(Opened {
+                source: active.source,
+                audio: Audio::Stream(active.buffer.clone()),
+                gain_db: active.gain_db,
+                duration: active.duration,
+            });
         }
         let info = self.resolve(video_id).await?;
-        let mut info_used = info.clone();
-        let mut source = info.source;
-        if self.cache.get(video_id).is_none() {
-            let format = info.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
-            if let Err(error) = self.download(&format, &info.user_agent, &path, progress).await {
-                // URLs from the fast path can be refused while yt-dlp's still work.
-                if info.source == "yt-dlp" {
-                    return Err(error);
-                }
+        match self.start(video_id, &info, progress.clone()).await {
+            Ok(opened) => Ok(opened),
+            // URLs from the fast path can be refused while yt-dlp's still work.
+            Err(error) if info.source != "yt-dlp" => {
                 let cookies = self.cookies_file.lock().unwrap().clone();
-                let Ok(other) = self.tools.resolve(video_id, cookies.as_deref()).await else { return Err(error) };
-                let format = other.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
-                self.download(&format, &other.user_agent, &path, progress).await?;
-                source = other.source;
-                if info_used.loudness_db.is_none() {
-                    info_used.loudness_db = other.loudness_db;
-                }
-                info_used.duration = info_used.duration.or(other.duration);
+                let Ok(mut other) = self.tools.resolve(video_id, cookies.as_deref()).await else { return Err(error) };
+                other.loudness_db = other.loudness_db.or(info.loudness_db);
+                other.duration = other.duration.or(info.duration);
+                self.start(video_id, &other, progress).await
             }
+            Err(error) => Err(error),
         }
-        let fetched = Fetched { source, path, gain_db: info_used.normalization_gain_db(), duration: info_used.duration };
-        {
-            let mut gains = self.gains.lock().unwrap();
-            gains.insert(video_id.to_owned(), (fetched.gain_db, fetched.duration));
-            save_gains(self.cache.dir(), &gains);
-        }
-        self.cache.prune(&[&fetched.path]);
-        Ok(fetched)
     }
 
-    async fn download(&self, format: &AudioFormat, user_agent: &str, path: &Path, progress: &impl Fn(u64, u64)) -> Result<()> {
+    /// Downloads the first part, then the rest in the background.
+    async fn start(self: &Arc<Self>, video_id: &str, info: &StreamInfo, progress: Progress) -> Result<Opened> {
+        let format = info.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
+        let user_agent = info.user_agent.clone();
+        let (first, total) = get_range(&self.http, &format.url, &user_agent, 0, download::PART).await?;
+        let total = format.content_length.or(total).unwrap_or(first.len() as u64);
+        if total == 0 {
+            return Err(Error::Download("empty file".into()));
+        }
+        let buffer = Buffer::new(total);
+        if buffer.take_part() != Some(0) || !buffer.put(0, &first) {
+            return Err(Error::Download(format!("unexpected first part of {} bytes", first.len())));
+        }
+        progress(first.len() as u64, total);
+        let active = Arc::new(Active {
+            buffer: buffer.clone(),
+            source: info.source,
+            gain_db: info.normalization_gain_db(),
+            duration: info.duration,
+        });
+        self.active.lock().unwrap().insert(video_id.to_owned(), active.clone());
+
+        let opened =
+            Opened { source: info.source, audio: Audio::Stream(buffer.clone()), gain_db: active.gain_db, duration: active.duration };
+        let streams = self.clone();
+        let id = video_id.to_owned();
+        tokio::spawn(async move {
+            let mut workers = Vec::new();
+            for _ in 0..download::CONNECTIONS.min(buffer.parts()) {
+                let (http, url, user_agent, buffer, progress) =
+                    (streams.http.clone(), format.url.clone(), user_agent.clone(), buffer.clone(), progress.clone());
+                workers.push(tokio::spawn(async move {
+                    while let Some(part) = buffer.take_part() {
+                        let (start, end) = buffer.range(part);
+                        match get_range(&http, &url, &user_agent, start, end - start).await {
+                            Ok((bytes, _)) if buffer.put(part, &bytes) => {
+                                progress(buffer.done(), buffer.len());
+                            }
+                            Ok((bytes, _)) => buffer.fail(format!("part {part} came back with {} bytes", bytes.len())),
+                            Err(e) => buffer.fail(e.to_string()),
+                        }
+                    }
+                }));
+            }
+            for worker in workers {
+                let _ = worker.await;
+            }
+            if let Some(bytes) = buffer.contents() {
+                match streams.save(&id, &bytes).await {
+                    Ok(path) => {
+                        streams.remember_gain(&id, (active.gain_db, active.duration));
+                        streams.cache.prune(&[&path]);
+                        buffer.set_saved();
+                    }
+                    Err(e) => buffer.fail(format!("cannot save the song: {e}")),
+                }
+            }
+            streams.active.lock().unwrap().remove(&id);
+        });
+        Ok(opened)
+    }
+
+    async fn save(&self, video_id: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
         tokio::fs::create_dir_all(self.cache.dir()).await?;
+        let path = self.cache.path(video_id);
         let partial = path.with_extension("part");
-        let mut file = tokio::fs::File::create(&partial).await?;
-        let mut done = 0u64;
-        let mut total = format.content_length;
-        // Ranged requests in small chunks: YouTube throttles single large requests.
-        loop {
-            if let Some(t) = total {
-                if done >= t {
-                    break;
-                }
-            }
-            let end = match total {
-                Some(t) => (done + CHUNK).min(t) - 1,
-                None => done + CHUNK - 1,
-            };
-            let mut attempt = 0;
-            let bytes = loop {
-                let result = async {
-                    let response = self
-                        .http
-                        .get(&format.url)
-                        .header("User-Agent", user_agent)
-                        .header("Range", format!("bytes={done}-{end}"))
-                        .send()
-                        .await?
-                        .error_for_status()?;
-                    if total.is_none() {
-                        total = response
-                            .headers()
-                            .get("content-range")
-                            .and_then(|v| v.to_str().ok())
-                            .and_then(|v| v.rsplit('/').next())
-                            .and_then(|v| v.parse().ok());
-                    }
-                    response.bytes().await
-                }
-                .await;
-                match result {
-                    Ok(bytes) => break bytes,
-                    Err(e) if attempt < 3 && !e.status().is_some_and(|s| s.as_u16() == 403) => {
-                        attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
-                    }
-                    Err(e) => {
-                        drop(file);
-                        let _ = tokio::fs::remove_file(&partial).await;
-                        return Err(Error::Download(e.without_url().to_string()));
-                    }
-                }
-            };
-            if bytes.is_empty() {
-                break;
-            }
-            file.write_all(&bytes).await?;
-            done += bytes.len() as u64;
-            progress(done, total.unwrap_or(done));
-            if total.is_none() && (bytes.len() as u64) < CHUNK {
-                break;
-            }
+        tokio::fs::write(&partial, bytes).await?;
+        tokio::fs::rename(&partial, &path).await?;
+        Ok(path)
+    }
+
+    fn remember_gain(&self, video_id: &str, known: (f32, Option<f64>)) {
+        let mut gains = self.gains.lock().unwrap();
+        gains.insert(video_id.to_owned(), known);
+        save_gains(self.cache.dir(), &gains);
+    }
+}
+
+/// Fetches `len` bytes from `start`, retrying brief failures. Also returns
+/// the file's total size when the server states it.
+async fn get_range(http: &reqwest::Client, url: &str, user_agent: &str, start: u64, len: u64) -> Result<(bytes::Bytes, Option<u64>)> {
+    let end = start + len - 1;
+    let mut attempt = 0;
+    loop {
+        let result = async {
+            let response = http
+                .get(url)
+                .header("User-Agent", user_agent)
+                .header("Range", format!("bytes={start}-{end}"))
+                .send()
+                .await?
+                .error_for_status()?;
+            let total = response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.rsplit('/').next())
+                .and_then(|v| v.parse().ok());
+            Ok::<_, reqwest::Error>((response.bytes().await?, total))
         }
-        file.flush().await?;
-        drop(file);
-        if total.is_some_and(|t| done < t) || done == 0 {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(Error::Download(format!("stopped after {done} bytes")));
+        .await;
+        match result {
+            Ok(got) => return Ok(got),
+            Err(e) if attempt < 3 && !e.status().is_some_and(|s| s.as_u16() == 403) => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
+            }
+            Err(e) => return Err(Error::Download(e.without_url().to_string())),
         }
-        tokio::fs::rename(&partial, path).await?;
-        Ok(())
     }
 }
 
@@ -414,6 +506,92 @@ mod tests {
         assert_eq!(info.best().unwrap().itag, 140);
         assert_eq!(info.user_agent, "UA");
         assert_eq!(info.normalization_gain_db(), 0.0);
+    }
+
+    /// Serves `body` with Range support, each request taking `delay`, like a
+    /// throttled video server. Returns the URL and a request counter.
+    async fn range_server(body: Vec<u8>, delay: Duration) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        let body = Arc::new(body);
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = count.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (body, counter) = (body.clone(), counter.clone());
+                tokio::spawn(async move {
+                    let mut request = vec![0u8; 4096];
+                    let n = socket.read(&mut request).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&request[..n]).to_lowercase();
+                    let range = text.lines().find_map(|l| l.strip_prefix("range: bytes=")).unwrap_or("0-").trim().to_owned();
+                    let (a, b) = range.split_once('-').unwrap();
+                    let start: usize = a.parse().unwrap();
+                    let end: usize = b.parse().map(|e: usize| e.min(body.len() - 1)).unwrap_or(body.len() - 1);
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(delay).await;
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n",
+                        end + 1 - start,
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body[start..=end]).await;
+                });
+            }
+        });
+        (url, count)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plays_from_the_first_part_and_downloads_the_rest_in_parallel() {
+        let body: Vec<u8> = (0..(download::PART * 8 + 1234)).map(|i| (i * 7 % 256) as u8).collect();
+        let (url, requests) = range_server(body.clone(), Duration::from_millis(150)).await;
+        let dir = std::env::temp_dir().join(format!("ytm-stream-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let streams = Arc::new(Streams::new(dir.join("tools"), Cache::new(dir.join("cache"), 1 << 30)).unwrap());
+        let info = StreamInfo {
+            formats: vec![AudioFormat {
+                itag: 140,
+                mime: "audio/mp4".into(),
+                url,
+                bitrate: 128_000,
+                content_length: None,
+                loudness_db: Some(2.0),
+                is_default_track: true,
+            }],
+            loudness_db: None,
+            duration: Some(200.0),
+            user_agent: "test".into(),
+            expires: SystemTime::now(),
+            source: "player API",
+        };
+        let started = std::time::Instant::now();
+        let opened = streams.start("abc", &info, Arc::new(|_, _| {})).await.unwrap();
+        // Ready after one request, not nine.
+        assert!(started.elapsed() < Duration::from_millis(600), "{:?}", started.elapsed());
+        assert_eq!(opened.gain_db, -2.0);
+        let Audio::Stream(buffer) = opened.audio else { panic!("expected a stream") };
+        assert!(!buffer.is_complete());
+        assert!(streams.is_downloading());
+        assert_eq!(buffer.finished().await, Status::Saved);
+        // Eight more parts over four connections: about two rounds, not eight.
+        assert!(started.elapsed() < Duration::from_millis(150 * 5), "{:?}", started.elapsed());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 9);
+        assert_eq!(std::fs::read(streams.cache.path("abc")).unwrap(), body);
+        for _ in 0..50 {
+            if !streams.is_downloading() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!streams.is_downloading());
+        // Next time it comes from the cache, with its loudness remembered.
+        let again = streams.open("abc", Arc::new(|_, _| {})).await.unwrap();
+        assert_eq!(again.source, "cache");
+        assert_eq!(again.gain_db, -2.0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1,18 +1,46 @@
 //! Turns an encoded file into stereo `f32` frames at the output sample rate.
 
-use crate::{Error, Result, Source};
+use crate::{Error, ReadSeek, Result, Source};
 use rubato::{FftFixedIn, Resampler};
 use std::collections::VecDeque;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer, SignalSpec};
 use symphonia::core::codecs::{Decoder as CodecDecoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
 const RESAMPLE_CHUNK: usize = 1024;
+
+struct StreamMedia {
+    inner: Box<dyn ReadSeek>,
+    len: Option<u64>,
+    seekable: bool,
+}
+
+impl std::io::Read for StreamMedia {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl std::io::Seek for StreamMedia {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl symphonia::core::io::MediaSource for StreamMedia {
+    fn is_seekable(&self) -> bool {
+        self.seekable
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.len
+    }
+}
 
 pub struct Decoder {
     format: Box<dyn FormatReader>,
@@ -30,6 +58,11 @@ pub struct Decoder {
     base: f64,
     finished: bool,
     sample_buf: Option<(SampleBuffer<f32>, SignalSpec)>,
+    /// The source of a download that was still arriving at open, read front
+    /// to back: kept to start over when seeking.
+    reopen: Option<Source>,
+    /// A packet read ahead while skipping, decoded next.
+    held: Option<Packet>,
 }
 
 struct Resampling {
@@ -89,6 +122,10 @@ impl Resampling {
 
 impl Decoder {
     pub fn open(source: Source, output_rate: u32) -> Result<Self> {
+        let reopen = match &source {
+            Source::Stream(stream) if !stream.is_complete() => Some(source.clone()),
+            _ => None,
+        };
         let mut hint = Hint::new();
         let media: Box<dyn symphonia::core::io::MediaSource> = match source {
             Source::File(path) => {
@@ -98,6 +135,13 @@ impl Decoder {
                 Box::new(std::fs::File::open(&path).map_err(|e| Error::Open(format!("{}: {e}", path.display())))?)
             }
             Source::Memory(bytes) => Box::new(std::io::Cursor::new(bytes)),
+            Source::Stream(stream) => {
+                hint.with_extension("m4a");
+                // A seekable MP4 source gets scanned to its end on open, which
+                // would wait for the whole download.
+                let seekable = stream.is_complete();
+                Box::new(StreamMedia { len: stream.byte_len(), inner: stream.reader(), seekable })
+            }
         };
         let stream = MediaSourceStream::new(media, Default::default());
         let probed = symphonia::default::get_probe()
@@ -137,6 +181,8 @@ impl Decoder {
             base: 0.0,
             finished: false,
             sample_buf: None,
+            reopen,
+            held: None,
         })
     }
 
@@ -159,21 +205,78 @@ impl Decoder {
 
     pub fn seek(&mut self, seconds: f64) -> Result<f64> {
         let seconds = seconds.max(0.0);
+        self.finished = false;
+        self.held = None;
         let time = Time::new(seconds.trunc() as u64, seconds.fract());
-        let seeked = self
-            .format
-            .seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) })
-            .map_err(|e| Error::Decode(format!("seek: {e}")))?;
+        // A reader that is not seekable may claim success without moving.
+        let seeked = match self.reopen {
+            None => self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) }),
+            Some(_) => Err(SymphoniaError::SeekError(symphonia::core::errors::SeekErrorKind::Unseekable)),
+        };
+        let actual = match seeked {
+            Ok(seeked) => self.seconds_at(seeked.actual_ts),
+            Err(e) => {
+                let Some(source) = self.reopen.clone() else { return Err(Error::Decode(format!("seek: {e}"))) };
+                // Start over: if the download finished meanwhile this copy can
+                // seek; otherwise skip packets up to the target.
+                let mut fresh = Decoder::open(source, self.output_rate)?;
+                fresh.duration = fresh.duration.or(self.duration);
+                *self = fresh;
+                let seeked = match self.reopen {
+                    None => self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) }).ok(),
+                    Some(_) => None,
+                };
+                match seeked {
+                    Some(seeked) => self.seconds_at(seeked.actual_ts),
+                    None => self.skip_packets(seconds),
+                }
+            }
+        };
+        self.finish_seek(seconds, actual);
+        Ok(seconds)
+    }
+
+    fn seconds_at(&self, ts: u64) -> f64 {
+        let tb = self.format.tracks().iter().find(|t| t.id == self.track_id).and_then(|t| t.codec_params.time_base);
+        match tb {
+            Some(tb) => {
+                let t = tb.calc_time(ts);
+                t.seconds as f64 + t.frac
+            }
+            None => ts as f64 / self.source_rate as f64,
+        }
+    }
+
+    /// Reads packets until the one that holds `seconds`, keeps it for
+    /// decoding and returns where it starts.
+    fn skip_packets(&mut self, seconds: f64) -> f64 {
+        loop {
+            match self.format.next_packet() {
+                Ok(packet) if packet.track_id() == self.track_id => {
+                    let start = self.seconds_at(packet.ts());
+                    let end = self.seconds_at(packet.ts() + packet.dur());
+                    if end > seconds {
+                        self.held = Some(packet);
+                        return start;
+                    }
+                }
+                Ok(_) => continue,
+                Err(_) => {
+                    self.finished = true;
+                    return seconds;
+                }
+            }
+        }
+    }
+
+    fn finish_seek(&mut self, seconds: f64, actual: f64) {
         self.codec.reset();
         self.pending.clear();
         if let Some(r) = &mut self.resampler {
             r.reset();
         }
-        self.finished = false;
         self.emitted = 0;
-        // Accurate seeks land on a packet boundary; trim to the exact frame.
-        let tb = self.format.tracks().iter().find(|t| t.id == self.track_id).and_then(|t| t.codec_params.time_base);
-        let actual = tb.map(|tb| tb.calc_time(seeked.actual_ts)).map(|t| t.seconds as f64 + t.frac).unwrap_or(seconds);
+        // Seeks land on a packet boundary; trim to the exact frame.
         self.base = actual;
         let skip_frames = ((seconds - actual).max(0.0) * self.output_rate as f64) as usize;
         if skip_frames > 0 {
@@ -182,7 +285,6 @@ impl Decoder {
         }
         self.emitted = 0;
         self.base = seconds;
-        Ok(seconds)
     }
 
     /// Fills `out` with interleaved stereo frames and returns how many samples
@@ -200,17 +302,21 @@ impl Decoder {
     }
 
     fn decode_packet(&mut self) {
-        let packet = loop {
-            match self.format.next_packet() {
-                Ok(packet) if packet.track_id() == self.track_id => break packet,
-                Ok(_) => continue,
-                Err(_) => {
-                    // End of stream, or a broken file: either way nothing more to play.
-                    self.finished = true;
-                    if let Some(r) = &mut self.resampler {
-                        r.run(&mut self.pending, true);
+        let packet = if let Some(packet) = self.held.take() {
+            packet
+        } else {
+            loop {
+                match self.format.next_packet() {
+                    Ok(packet) if packet.track_id() == self.track_id => break packet,
+                    Ok(_) => continue,
+                    Err(_) => {
+                        // End of stream, or a broken file: either way nothing more to play.
+                        self.finished = true;
+                        if let Some(r) = &mut self.resampler {
+                            r.run(&mut self.pending, true);
+                        }
+                        return;
                     }
-                    return;
                 }
             }
         };

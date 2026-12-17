@@ -8605,6 +8605,7 @@ dependencies = [
 name = "ytm-app"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "chrono",
  "directories",
  "discord-rich-presence",
@@ -8638,6 +8639,7 @@ dependencies = [
  "rubato",
  "symphonia",
  "thiserror 2.0.21",
+ "ytm-stream",
 ]
 
 [[package]]
@@ -8667,6 +8669,7 @@ dependencies = [
 name = "ytm-stream"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "reqwest",
  "serde",
  "serde_json",

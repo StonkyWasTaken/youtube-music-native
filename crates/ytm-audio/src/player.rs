@@ -265,6 +265,10 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
                     } else {
                         PlayerState::Playing
                     };
+                    if state == new {
+                        // Tell the app anyway: it waits for this to stop showing that it loads.
+                        let _ = events.send(Event::State(new));
+                    }
                     set_state(&mut state, new, &shared);
                 }
                 Command::Preload(track) => {

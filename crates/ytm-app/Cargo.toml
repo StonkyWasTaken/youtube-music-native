@@ -29,6 +29,7 @@ tao = "0.34"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 open = "5"
 sha2 = "0.10"
+bytes = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Graphics_Dwm"] }

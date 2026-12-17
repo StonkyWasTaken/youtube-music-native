@@ -225,7 +225,8 @@ async fn run(args: Args) -> std::result::Result<(), Box<dyn std::error::Error>> 
         }
         "stream" => {
             let dirs = std::env::temp_dir().join("ytm-cli");
-            let streams = ytm_stream::Streams::new(dirs.join("tools"), ytm_stream::Cache::new(dirs.join("cache"), 1 << 30))?;
+            let streams =
+                std::sync::Arc::new(ytm_stream::Streams::new(dirs.join("tools"), ytm_stream::Cache::new(dirs.join("cache"), 1 << 30))?);
             let id = arg(1);
             let started = std::time::Instant::now();
             let info = if flag("--ytdlp") {
@@ -274,7 +275,8 @@ async fn run(args: Args) -> std::result::Result<(), Box<dyn std::error::Error>> 
                 (std::path::PathBuf::from(&target), 0.0, None)
             } else {
                 let dirs = std::env::temp_dir().join("ytm-cli");
-                let streams = ytm_stream::Streams::new(dirs.join("tools"), ytm_stream::Cache::new(dirs.join("cache"), 1 << 30))?;
+                let streams =
+                    std::sync::Arc::new(ytm_stream::Streams::new(dirs.join("tools"), ytm_stream::Cache::new(dirs.join("cache"), 1 << 30))?);
                 let f = streams.fetch(&target, |_, _| {}).await?;
                 (f.path, f.gain_db, f.duration)
             };

@@ -69,12 +69,66 @@ impl Thumbs {
         if let Some(p) = self.cached(url) {
             return Some(p);
         }
-        let bytes = self.http.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
-        let pixels = tokio::task::spawn_blocking(move || decode(&bytes, max)).await.ok()??;
+        let (bytes, video) = self.fetch(url, max).await?;
+        let pixels = tokio::task::spawn_blocking(move || {
+            let pixels = decode(&bytes, max)?;
+            Some(if video { square_from_video(&pixels) } else { pixels })
+        })
+        .await
+        .ok()??;
         self.remember(url, pixels.clone());
         self.pending.lock().await.remove(url);
         Some(pixels)
     }
+}
+
+impl Thumbs {
+    /// Downloads an image. Large artwork for a video asks for the video's
+    /// biggest frame instead of the small one in the listing; the flag says
+    /// it is a video frame, to be cut to a square.
+    async fn fetch(&self, url: &str, max: u32) -> Option<(bytes::Bytes, bool)> {
+        let get = |url: String| async move { self.http.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok() };
+        if let Some(id) = video_id(url) {
+            if max > 200 {
+                for name in ["maxresdefault", "sddefault", "hqdefault"] {
+                    if let Some(bytes) = get(format!("https://i.ytimg.com/vi/{id}/{name}.jpg")).await {
+                        // A missing maxres frame comes back as a 120 px placeholder.
+                        if bytes.len() > 4096 {
+                            return Some((bytes, true));
+                        }
+                    }
+                }
+            }
+            return get(url.to_owned()).await.map(|b| (b, true));
+        }
+        get(url.to_owned()).await.map(|b| (b, false))
+    }
+}
+
+/// The video id in a YouTube thumbnail URL such as `https://i.ytimg.com/vi/ID/hqdefault.jpg`.
+fn video_id(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://i.ytimg.com/").or_else(|| url.strip_prefix("https://i9.ytimg.com/"))?;
+    let rest = rest.strip_prefix("vi/").or_else(|| rest.strip_prefix("vi_webp/"))?;
+    let id = rest.split('/').next()?;
+    (id.len() == 11).then_some(id)
+}
+
+/// Video frames are 16:9, sometimes inside black bars (4:3 sizes). Keeps
+/// the square in the middle of the picture, like the album art YouTube Music shows.
+fn square_from_video(pixels: &Pixels) -> Pixels {
+    let (w, h) = (pixels.width(), pixels.height());
+    let side = h.min(w * 9 / 16).min(w);
+    if side == 0 || (side == w && side == h) {
+        return pixels.clone();
+    }
+    let (x0, y0) = ((w - side) / 2, (h - side) / 2);
+    let source = pixels.as_bytes();
+    let mut out = Vec::with_capacity((side * side * 4) as usize);
+    for y in y0..y0 + side {
+        let start = ((y * w + x0) * 4) as usize;
+        out.extend_from_slice(&source[start..start + (side * 4) as usize]);
+    }
+    SharedPixelBuffer::clone_from_slice(&out, side, side)
 }
 
 pub fn decode(bytes: &[u8], max: u32) -> Option<Pixels> {
@@ -139,6 +193,23 @@ mod tests {
             "https://lh3.googleusercontent.com/abc=w226-h226-l90-rj"
         );
         assert_eq!(resize_url("https://i.ytimg.com/vi/x/hqdefault.jpg", 226), "https://i.ytimg.com/vi/x/hqdefault.jpg");
+    }
+
+    #[test]
+    fn video_frames_become_centered_squares() {
+        assert_eq!(video_id("https://i.ytimg.com/vi/zhl-Cs1-sG4/hqdefault.jpg?sqp=abc"), Some("zhl-Cs1-sG4"));
+        assert_eq!(video_id("https://lh3.googleusercontent.com/abc=w60-h60"), None);
+        // 480x360 with black bars above and below a 480x270 picture.
+        let mut frame = SharedPixelBuffer::<Rgba8Pixel>::new(480, 360);
+        for (i, px) in frame.make_mut_slice().iter_mut().enumerate() {
+            let (x, y) = ((i % 480) as u8, (i / 480) as u32);
+            let inside = (45..315).contains(&y);
+            *px = Rgba8Pixel { r: if inside { 200 } else { 0 }, g: x, b: 0, a: 255 };
+        }
+        let square = square_from_video(&frame);
+        assert_eq!((square.width(), square.height()), (270, 270));
+        assert!(square.as_slice().iter().all(|p| p.r == 200), "no black bars left");
+        assert_eq!(square.as_slice()[0].g, 105, "taken from the middle");
     }
 
     #[test]

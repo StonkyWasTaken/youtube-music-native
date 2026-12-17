@@ -141,6 +141,24 @@ fn random_index(len: usize) -> usize {
 
 const DEFAULT_DEVICE: &str = "System default";
 
+/// A download in progress, played while it arrives.
+#[derive(Debug)]
+struct Download(Arc<ytm_stream::Buffer>);
+
+impl ytm_audio::StreamSource for Download {
+    fn reader(&self) -> Box<dyn ytm_audio::ReadSeek> {
+        Box::new(self.0.reader())
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.0.len())
+    }
+
+    fn is_complete(&self) -> bool {
+        self.0.is_complete()
+    }
+}
+
 fn safe_file_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
     cleaned.trim().trim_end_matches('.').chars().take(150).collect()
@@ -1428,40 +1446,53 @@ impl App {
         let app = self.clone();
         self.rt.spawn(async move {
             let started = Instant::now();
-            let ui_app = app.clone();
-            let last = Arc::new(Mutex::new(Instant::now()));
-            let fetched = app
-                .streams
-                .fetch(&entry.track.video_id, move |done, total| {
+            let ui_app = Arc::downgrade(&app);
+            let last = Mutex::new(Instant::now() - Duration::from_secs(1));
+            // Download progress shows under the seek bar while the song is current.
+            let progress: ytm_stream::Progress = Arc::new(move |done: u64, total: u64| {
+                let Some(app) = ui_app.upgrade() else { return };
+                let complete = total > 0 && done >= total;
+                {
                     let mut last = last.lock().unwrap();
-                    if last.elapsed() > Duration::from_millis(100) && total > 0 {
-                        *last = Instant::now();
-                        let p = done as f32 / total as f32;
-                        ui_app.ui(move |ui| ui.global::<Store>().set_download_progress(p));
+                    if !complete && last.elapsed() < Duration::from_millis(150) {
+                        return;
                     }
-                })
-                .await;
+                    *last = Instant::now();
+                }
+                if app.now.lock().unwrap().generation != generation {
+                    return;
+                }
+                let p = if complete || total == 0 { 0.0 } else { done as f32 / total as f32 };
+                app.ui(move |ui| ui.global::<Store>().set_download_progress(p));
+            });
+            let opened = app.streams.open(&entry.track.video_id, progress).await;
             if app.now.lock().unwrap().generation != generation {
                 return;
             }
-            app.ui(|ui| ui.global::<Store>().set_download_progress(0.0));
-            match fetched {
-                Ok(f) => {
-                    let size = std::fs::metadata(&f.path).map(|m| m.len()).unwrap_or(0);
-                    crate::log!(
-                        "ready {} from {} in {} ms ({} KB)",
-                        entry.track.video_id,
-                        f.source,
-                        started.elapsed().as_millis(),
-                        size / 1024
-                    );
-                    let mut request = TrackRequest::new(entry.uid, Source::File(f.path));
-                    request.gain_db = f.gain_db;
-                    request.duration = f.duration.or(entry.track.duration.map(f64::from));
+            match opened {
+                Ok(o) => {
+                    let (source, detail) = match o.audio {
+                        ytm_stream::Audio::File(path) => {
+                            app.ui(|ui| ui.global::<Store>().set_download_progress(0.0));
+                            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                            (Source::File(path), format!("{} KB", size / 1024))
+                        }
+                        ytm_stream::Audio::Stream(buffer) => {
+                            let detail = format!("streaming, {} of {} KB", buffer.done() / 1024, buffer.len() / 1024);
+                            (Source::Stream(Arc::new(Download(buffer))), detail)
+                        }
+                    };
+                    crate::log!("ready {} from {} in {} ms ({detail})", entry.track.video_id, o.source, started.elapsed().as_millis());
+                    let mut request = TrackRequest::new(entry.uid, source);
+                    request.gain_db = o.gain_db;
+                    request.duration = o.duration.or(entry.track.duration.map(f64::from));
                     request.start_at = start_at;
                     app.player.load(request, paused);
                 }
-                Err(e) => app.playback_failed(&entry.track.title, &e.to_string()),
+                Err(e) => {
+                    app.ui(|ui| ui.global::<Store>().set_download_progress(0.0));
+                    app.playback_failed(&entry.track.title, &e.to_string());
+                }
             }
         });
     }
@@ -1520,8 +1551,15 @@ impl App {
         let current_uid = self.now.lock().unwrap().uid;
         let app = self.clone();
         self.rt.spawn(async move {
-            // Leave the current song's download a head start.
+            // Let the current song download first: YouTube limits how fast
+            // one address gets audio, so two downloads would slow both.
             tokio::time::sleep(Duration::from_millis(1500)).await;
+            for _ in 0..240 {
+                if !app.streams.is_downloading() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
             if let Ok(f) = app.streams.fetch(&entry.track.video_id, |_, _| {}).await {
                 // Lock order everywhere: `queue` before `now`. Taking `now` first
                 // here deadlocked with the radio task and froze the window.
