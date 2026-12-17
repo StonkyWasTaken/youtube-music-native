@@ -1388,7 +1388,10 @@ impl App {
         if shuffle {
             self.ui(|ui| ui.global::<Store>().set_shuffle(true));
         }
-        self.play_index(start.min(self.queue.lock().unwrap().len() - 1), 0.0, false);
+        // Measure first: a lock taken inside the arguments would still be
+        // held while play_index locks the queue again, freezing the window.
+        let last = self.queue.lock().unwrap().len() - 1;
+        self.play_index(start.min(last), 0.0, false);
         // A shuffled start keeps index `start`; jump uses the current one.
     }
 
