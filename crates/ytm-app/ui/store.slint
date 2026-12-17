@@ -164,6 +164,14 @@ export global Store {
     in-out property <string> region: "US";
     in-out property <string> cache-info;
     in-out property <string> version;
+    // Updates: whether this copy can update itself, the line shown in
+    // Settings › About, whether a check is running, and whether a new build
+    // waits for a restart.
+    in-out property <bool> updates-available;
+    in-out property <string> update-status;
+    in-out property <bool> update-checking;
+    in-out property <bool> update-ready;
+    in-out property <bool> auto-update: true;
     in-out property <string> listenbrainz-token;
     in-out property <[Choice]> sponsor-categories: [];
     in-out property <int> sleep-minutes;
@@ -245,5 +253,8 @@ export global Actions {
     callback set-sleep(int);
     callback clear-cache();
     callback open-folder(string);
+    callback check-updates();
+    callback restart-to-update();
+    callback set-auto-update(bool);
     callback paste-cookies(string);
 }

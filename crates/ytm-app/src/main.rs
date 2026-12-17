@@ -9,6 +9,7 @@ mod plugins;
 mod queue;
 mod settings;
 mod thumbs;
+mod update;
 mod views;
 mod window;
 
@@ -21,7 +22,9 @@ fn main() {
         std::process::exit(login::run_window(profile));
     }
 
-    let listener = match window::single_instance() {
+    update::init();
+    let after_update = args.get(1).map(String::as_str) == Some(update::AFTER_UPDATE);
+    let listener = match window::single_instance(after_update) {
         window::Instance::First(listener) => listener,
         window::Instance::Other => return,
     };
@@ -57,4 +60,5 @@ fn main() {
     app::APP.with(|a| *a.borrow_mut() = None);
     drop(app);
     runtime.shutdown_timeout(std::time::Duration::from_millis(300));
+    update::relaunch_if_requested();
 }

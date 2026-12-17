@@ -529,6 +529,20 @@ export component SettingsPage inherits Page {
             TextButton { text: "Data folder"; clicked => { Actions.open-folder("data"); } }
         }
         SettingRow {
+            title: "Updates";
+            description: Store.update-status;
+            if Store.update-ready: TextButton { text: "Restart now"; primary: true; clicked => { Actions.restart-to-update(); } }
+            if Store.updates-available && !Store.update-ready: TextButton {
+                text: Store.update-checking ? "Checking…" : "Check now";
+                clicked => { if !Store.update-checking { Actions.check-updates(); } }
+            }
+        }
+        if Store.updates-available: SettingRow {
+            title: "Download updates automatically";
+            description: "Checks GitHub a few seconds after start and every six hours.";
+            Toggle { checked: Store.auto-update; toggled(v) => { Actions.set-auto-update(v); } }
+        }
+        SettingRow {
             title: "Keyboard";
             description: "Space play/pause · ← → seek 10 s · Ctrl+← → previous/next · ↑ ↓ volume · M mute · S shuffle · R repeat · Ctrl+F search · Ctrl+L like · Esc back";
         }

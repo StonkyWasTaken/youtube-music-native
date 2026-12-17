@@ -5,6 +5,7 @@ use crate::plugins::{self, discord::Discord, lyrics, scrobble, sponsorblock};
 use crate::queue::{PlayQueue, Repeat};
 use crate::settings::{Paths, Settings, PLUGINS};
 use crate::thumbs::{self, Pixels, Thumbs};
+use crate::update;
 use crate::views::{self, model, CARD_PX, LARGE_PX, ROW_PX};
 use crate::{account, login, Actions, AppWindow, Card, Choice, LyricLine, PluginRow, Shelf, Store, Theme, TrackRow};
 use serde::{Deserialize, Serialize};
@@ -266,13 +267,86 @@ impl App {
         self.init_settings_ui(ui);
         self.apply_theme(ui, None);
         let store = ui.global::<Store>();
-        store.set_version(env!("CARGO_PKG_VERSION").into());
+        store.set_version(match update::build() {
+            Some(build) => format!("{} · build {build}", env!("CARGO_PKG_VERSION")).into(),
+            None => env!("CARGO_PKG_VERSION").into(),
+        });
         store.set_signed_in(self.cookies.lock().unwrap().is_some());
         self.navigate(Route::Home, false);
         self.refresh_account();
         self.start_plugins();
         self.restore_session();
         self.start_ticker();
+        self.start_updates();
+    }
+
+    /* ---------- updates ---------- */
+
+    fn start_updates(self: &Arc<Self>) {
+        let available = update::build().is_some();
+        self.ui(move |ui| {
+            let store = ui.global::<Store>();
+            store.set_updates_available(available);
+            store.set_update_status(
+                if available {
+                    "New builds are downloaded in the background and used from the next start."
+                } else {
+                    "This copy was built locally, so it does not update itself."
+                }
+                .into(),
+            );
+        });
+        if !available {
+            return;
+        }
+        let app = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            loop {
+                if app.settings.lock().unwrap().auto_update {
+                    app.check_updates(false).await;
+                }
+                tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+            }
+        });
+    }
+
+    async fn check_updates(self: &Arc<Self>, manual: bool) {
+        if manual {
+            self.ui(|ui| {
+                let store = ui.global::<Store>();
+                store.set_update_checking(true);
+                store.set_update_status("Checking for updates…".into());
+            });
+        }
+        let Some(result) = update::check(&self.http).await else { return };
+        let status = match &result {
+            Ok(update::Outcome::UpToDate(build)) => format!("Up to date (build {build})."),
+            Ok(update::Outcome::Installed(build)) => {
+                crate::log!("installed build {build}");
+                format!("Build {build} is ready. Restart the app to use it.")
+            }
+            Err(e) => {
+                crate::log!("update check failed: {e}");
+                format!("Could not update: {e}")
+            }
+        };
+        let ready = matches!(result, Ok(update::Outcome::Installed(_)));
+        if ready {
+            self.toast("An update is ready · restart to use it");
+        }
+        // Quiet background checks leave the line alone when nothing happened.
+        let show = manual || result.is_err() || ready;
+        self.ui(move |ui| {
+            let store = ui.global::<Store>();
+            store.set_update_checking(false);
+            if ready {
+                store.set_update_ready(true);
+            }
+            if show {
+                store.set_update_status(status.into());
+            }
+        });
     }
 
     fn start_ticker(self: &Arc<Self>) {
@@ -486,6 +560,23 @@ impl App {
             app.streams.cache().clear();
             app.init_settings_values();
             app.toast("Song cache cleared");
+        });
+        on!(on_check_updates, |app| {
+            let inner = app.clone();
+            app.rt.spawn(async move { inner.check_updates(true).await });
+        });
+        on!(on_restart_to_update, |app| {
+            crate::log!("restarting into the new build");
+            update::request_restart();
+            app.ui(|ui| ui.window().dispatch_event(slint::platform::WindowEvent::CloseRequested));
+        });
+        on!(on_set_auto_update, |app, v| {
+            app.settings.lock().unwrap().auto_update = v;
+            app.save_settings();
+            if v {
+                let inner = app.clone();
+                app.rt.spawn(async move { inner.check_updates(false).await });
+            }
         });
         on!(on_open_folder, |app, which| {
             let path = if which.as_str() == "cache" { app.paths.cache.clone() } else { app.paths.data.clone() };
@@ -2403,6 +2494,7 @@ impl App {
             store.set_crossfade(s.crossfade);
             store.set_normalize(s.normalize);
             store.set_mono(s.mono);
+            store.set_auto_update(s.auto_update);
             store.set_eq_enabled(s.eq_enabled);
             store.set_eq_gains(model(s.eq_gains.to_vec()));
             store.set_eq_preset(s.eq_preset.clone().into());

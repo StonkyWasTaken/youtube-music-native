@@ -17,7 +17,19 @@ pub enum Instance {
     Other,
 }
 
-pub fn single_instance() -> Instance {
+/// With `after_update`, the copy that started this one is still shutting
+/// down, so this waits up to ten seconds for the port instead of asking it
+/// to show its window.
+pub fn single_instance(after_update: bool) -> Instance {
+    if after_update {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
+                return Instance::First(Some(listener));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
         Ok(listener) => Instance::First(Some(listener)),
         Err(_) => {

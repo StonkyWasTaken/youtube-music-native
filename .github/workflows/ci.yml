@@ -41,7 +41,17 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
       - name: Build
+        # Builds from the main branch carry their number, which the app
+        # compares with the latest release to update itself.
+        env:
+          YTM_BUILD: ${{ github.ref == 'refs/heads/main' && github.run_number || '' }}
         run: cargo build --release -p ytm-app
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash target/release/youtube-music.exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path target/release/youtube-music.exe.sha256 -Value "$hash  youtube-music.exe" -NoNewline -Encoding ascii
+          Get-Content target/release/youtube-music.exe.sha256
       - name: Start the app once
         shell: pwsh
         env:
@@ -59,11 +69,29 @@ jobs:
           name: youtube-music-windows
           path: target/release/youtube-music.exe
           if-no-files-found: error
+      - name: Publish the build
+        # The app downloads updates from the latest release.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: 'true'
+          body: |
+            Automatic build of ${{ github.sha }} from the main branch.
+            Download youtube-music.exe and run it; it updates itself from here on.
+          files: |
+            target/release/youtube-music.exe
+            target/release/youtube-music.exe.sha256
       - name: Publish a release for version tags
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/youtube-music.exe
+          make_latest: 'false'
+          files: |
+            target/release/youtube-music.exe
+            target/release/youtube-music.exe.sha256
           generate_release_notes: true
   live:
     # Talks to YouTube for real. YouTube often asks datacenter addresses like these runners

@@ -38,6 +38,35 @@ component NavItem inherits Rectangle {
     }
 }
 
+// Shown in the sidebar once a new build is downloaded.
+component UpdateItem inherits Rectangle {
+    in property <bool> collapsed;
+    height: 46px;
+    border-radius: 10px;
+    background: touch.pressed ? Theme.accent.darker(0.2) : touch.has-hover ? Theme.accent.brighter(0.1) : Theme.accent;
+    HorizontalLayout {
+        padding-left: root.collapsed ? 0 : 14px;
+        spacing: 16px;
+        alignment: root.collapsed ? center : start;
+        Icon {
+            icon: Icons.download;
+            y: (parent.height - self.height) / 2;
+            color: Theme.accent-text;
+        }
+        if !root.collapsed: Text {
+            text: "Restart to update";
+            color: Theme.accent-text;
+            font-size: Theme.font-body;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Actions.restart-to-update(); }
+    }
+}
+
 component CaptionButton inherits Rectangle {
     in property <string> icon;
     in property <bool> danger;
@@ -120,6 +149,7 @@ component Sidebar inherits Rectangle {
         NavItem { icon: Icons.library; text: "Library"; target: "library"; collapsed: root.collapsed; }
         NavItem { icon: Icons.queue; text: "Now playing"; target: "now-playing"; collapsed: root.collapsed; }
         Rectangle { }
+        if Store.update-ready: UpdateItem { collapsed: root.collapsed; }
         NavItem { icon: Icons.settings; text: "Settings"; target: "settings"; collapsed: root.collapsed; }
         if !root.collapsed && Store.clock != "": Text {
             text: Store.clock;

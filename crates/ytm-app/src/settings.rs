@@ -90,6 +90,8 @@ pub struct Settings {
     pub window_width: f32,
     pub window_height: f32,
     pub maximized: bool,
+    /// Download new builds in the background (copies built by CI only).
+    pub auto_update: bool,
     pub normalize: bool,
     pub mono: bool,
     pub eq_enabled: bool,
@@ -119,6 +121,7 @@ impl Default for Settings {
             window_width: 0.0,
             window_height: 0.0,
             maximized: false,
+            auto_update: true,
             normalize: true,
             mono: false,
             eq_enabled: false,

@@ -8,9 +8,17 @@ YouTube Music API is called directly.
 
 ## Getting the app
 
-- **Windows**: every push to `main` builds `youtube-music.exe` in GitHub Actions. Open the latest
-  [CI run](../../actions/workflows/ci.yml), scroll to **Artifacts** and download `youtube-music-windows`.
-  Pushing a tag such as `v0.1.0` also publishes the exe on the [Releases](../../releases) page.
+- **Windows**: download `youtube-music.exe` from the [latest release](../../releases/latest) and run it.
+  Every push to `main` publishes a new `build-N` release from GitHub Actions.
+
+### Updates
+
+Copies downloaded from the releases update themselves. A few seconds after start, and every six hours, the app
+asks GitHub for the latest release. When its build number is higher, the app downloads the new exe next to itself,
+checks it against the published SHA-256 and swaps the files (the old one is kept as `youtube-music.exe.old` until the
+next start). A **Restart to update** button then appears in the sidebar. Settings › About has **Check now** and a
+switch to turn background downloads off. Keep the exe in a folder you can write to (not `Program Files`).
+Copies built locally have no build number and never update themselves.
 - **From source**: `cargo run --release -p ytm-app`. On Linux, first install the libraries listed in `.github/workflows/ci.yml`.
 
 Most songs are resolved directly through YouTube's player API. When that fails, the app downloads
