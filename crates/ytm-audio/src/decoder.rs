@@ -1,8 +1,10 @@
 //! Turns an encoded file into stereo `f32` frames at the output sample rate.
 
-use crate::{Error, ReadSeek, Result, Source};
+use crate::{Error, ReadSeek, Result, Source, StreamSource};
 use rubato::{FftFixedIn, Resampler};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer, SignalSpec};
 use symphonia::core::codecs::{Decoder as CodecDecoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -18,17 +20,23 @@ struct StreamMedia {
     inner: Box<dyn ReadSeek>,
     len: Option<u64>,
     seekable: bool,
+    /// Where the next read starts, shared with the decoder.
+    position: Arc<AtomicU64>,
 }
 
 impl std::io::Read for StreamMedia {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
+        let n = self.inner.read(buf)?;
+        self.position.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
     }
 }
 
 impl std::io::Seek for StreamMedia {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(pos)
+        let at = self.inner.seek(pos)?;
+        self.position.store(at, Ordering::Relaxed);
+        Ok(at)
     }
 }
 
@@ -63,6 +71,8 @@ pub struct Decoder {
     reopen: Option<Source>,
     /// A packet read ahead while skipping, decoded next.
     held: Option<Packet>,
+    /// For a download still arriving: the source and where reading is.
+    watch: Option<(Arc<dyn StreamSource>, Arc<AtomicU64>)>,
 }
 
 struct Resampling {
@@ -126,6 +136,7 @@ impl Decoder {
             Source::Stream(stream) if !stream.is_complete() => Some(source.clone()),
             _ => None,
         };
+        let mut watch = None;
         let mut hint = Hint::new();
         let media: Box<dyn symphonia::core::io::MediaSource> = match source {
             Source::File(path) => {
@@ -140,7 +151,11 @@ impl Decoder {
                 // A seekable MP4 source gets scanned to its end on open, which
                 // would wait for the whole download.
                 let seekable = stream.is_complete();
-                Box::new(StreamMedia { len: stream.byte_len(), inner: stream.reader(), seekable })
+                let position = Arc::new(AtomicU64::new(0));
+                if !seekable {
+                    watch = Some((stream.clone(), position.clone()));
+                }
+                Box::new(StreamMedia { len: stream.byte_len(), inner: stream.reader(), seekable, position })
             }
         };
         let stream = MediaSourceStream::new(media, Default::default());
@@ -183,7 +198,17 @@ impl Decoder {
             sample_buf: None,
             reopen,
             held: None,
+            watch,
         })
+    }
+
+    /// Whether the next `ahead` bytes can be read without waiting for a
+    /// download. Always true for files.
+    pub fn ready(&self, ahead: u64) -> bool {
+        match &self.watch {
+            Some((stream, position)) if !self.finished => stream.has(position.load(Ordering::Relaxed), ahead),
+            _ => true,
+        }
     }
 
     pub fn duration(&self) -> Option<f64> {

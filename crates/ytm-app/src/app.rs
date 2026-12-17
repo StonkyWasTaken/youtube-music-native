@@ -157,6 +157,10 @@ impl ytm_audio::StreamSource for Download {
     fn is_complete(&self) -> bool {
         self.0.is_complete()
     }
+
+    fn has(&self, from: u64, len: u64) -> bool {
+        self.0.has(from, len)
+    }
 }
 
 fn safe_file_name(name: &str) -> String {
@@ -1488,6 +1492,7 @@ impl App {
                     request.duration = o.duration.or(entry.track.duration.map(f64::from));
                     request.start_at = start_at;
                     app.player.load(request, paused);
+                    app.prepare_next();
                 }
                 Err(e) => {
                     app.ui(|ui| ui.global::<Store>().set_download_progress(0.0));
@@ -1495,6 +1500,14 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Looks up the next song's stream now, so skipping to it starts sooner.
+    fn prepare_next(self: &Arc<Self>) {
+        let Some(index) = self.next_playable(false) else { return };
+        let Some(id) = self.queue.lock().unwrap().get(index).map(|e| e.track.video_id.clone()) else { return };
+        let streams = self.streams.clone();
+        self.rt.spawn(async move { streams.prepare(&id).await });
     }
 
     fn playback_failed(self: &Arc<Self>, title: &str, error: &str) {
@@ -1812,6 +1825,12 @@ impl App {
                 });
                 self.update_media_state();
                 self.update_discord();
+            }
+            Event::Buffering(waiting) => {
+                if waiting {
+                    crate::log!("waiting for the download to catch up");
+                }
+                self.ui(move |ui| ui.global::<Store>().set_buffering(waiting));
             }
             Event::Output { device, error } => match (device, error) {
                 (Some(device), _) => crate::log!("audio output: {device}"),

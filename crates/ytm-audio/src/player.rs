@@ -5,14 +5,20 @@ use crate::mixer::Mixer;
 use crate::{Event, Settings, TrackRequest};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Audio queued ahead of the device. Small enough that pausing, seeking and
-/// effect changes feel immediate.
-const AHEAD_SECONDS: f64 = 0.15;
+/// Audio queued ahead of the device. Small enough that seeking and effect
+/// changes feel immediate (pausing is instant anyway).
+const AHEAD_SECONDS: f64 = 0.2;
+/// Room in the ring between the player thread and the device: one second
+/// at the highest rate devices use.
+const RING_SAMPLES: usize = 192_000 * 2;
+/// Downloaded bytes that must be ahead of the decoder to keep playing, and
+/// to start again after waiting (about 3 and 10 seconds of audio).
+const AHEAD_BYTES: u64 = 48 * 1024;
+const RESUME_BYTES: u64 = 160 * 1024;
 const BLOCK_FRAMES: usize = 512;
 const POSITION_EVERY: Duration = Duration::from_millis(200);
 
@@ -36,7 +42,14 @@ enum Command {
 }
 
 struct Shared {
-    queue: Mutex<VecDeque<f32>>,
+    /// Read side of the sample ring. Only the device callback takes it,
+    /// except while there is no device, so the callback never waits.
+    consumer: Mutex<rtrb::Consumer<f32>>,
+    /// Samples taken out of the ring so far.
+    popped: AtomicU64,
+    /// Samples pushed before this count are stale (from before a seek or a
+    /// new track) and get dropped instead of played.
+    discard_until: AtomicU64,
     volume: AtomicU32,
     paused: AtomicBool,
     device_lost: AtomicBool,
@@ -64,8 +77,11 @@ impl Player {
     pub fn start(settings: Settings) -> (Self, Receiver<Event>) {
         let (commands, command_rx) = unbounded();
         let (event_tx, events) = unbounded();
+        let (producer, consumer) = rtrb::RingBuffer::new(RING_SAMPLES);
         let shared = Arc::new(Shared {
-            queue: Mutex::new(VecDeque::new()),
+            consumer: Mutex::new(consumer),
+            popped: AtomicU64::new(0),
+            discard_until: AtomicU64::new(0),
             volume: AtomicU32::new(1.0f32.to_bits()),
             paused: AtomicBool::new(true),
             device_lost: AtomicBool::new(false),
@@ -75,7 +91,7 @@ impl Player {
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
             .name("audio".into())
-            .spawn(move || run(command_rx, event_tx, thread_shared, settings))
+            .spawn(move || run(command_rx, event_tx, thread_shared, producer, settings))
             .expect("spawn audio thread");
         (Self { commands, shared, thread: Some(thread) }, events)
     }
@@ -185,11 +201,22 @@ fn open_output(shared: &Arc<Shared>) -> Result<Output, String> {
 }
 
 /// Device callback: copies queued audio out, applying volume with a short
-/// ramp so pausing and volume changes never click.
+/// ramp so pausing and volume changes never click. Never waits on a lock.
 fn fill<T: cpal::SizedSample + cpal::FromSample<f32>>(data: &mut [T], channels: usize, shared: &Shared, level: &mut f32) {
     let target = if shared.paused.load(Ordering::Relaxed) { 0.0 } else { shared.volume() };
     let step = 1.0 / 480.0;
-    let mut queue = shared.queue.try_lock().ok();
+    let mut consumer = shared.consumer.try_lock().ok();
+    let mut popped = shared.popped.load(Ordering::Acquire);
+    if let Some(c) = consumer.as_mut() {
+        let stale = shared.discard_until.load(Ordering::Acquire).saturating_sub(popped) as usize;
+        let n = stale.min(c.slots());
+        if n > 0 {
+            if let Ok(chunk) = c.read_chunk(n) {
+                chunk.commit_all();
+            }
+            popped += n as u64;
+        }
+    }
     for frame in data.chunks_mut(channels.max(1)) {
         if (*level - target).abs() <= step {
             *level = target;
@@ -201,8 +228,12 @@ fn fill<T: cpal::SizedSample + cpal::FromSample<f32>>(data: &mut [T], channels: 
         let (l, r) = if *level == 0.0 && target == 0.0 {
             (0.0, 0.0)
         } else {
-            match queue.as_mut().and_then(|q| if q.len() >= 2 { Some((q.pop_front().unwrap(), q.pop_front().unwrap())) } else { None }) {
-                Some((l, r)) => (l * *level, r * *level),
+            match consumer.as_mut().filter(|c| c.slots() >= 2) {
+                Some(c) => {
+                    let (l, r) = (c.pop().unwrap_or(0.0), c.pop().unwrap_or(0.0));
+                    popped += 2;
+                    (l * *level, r * *level)
+                }
                 None => (0.0, 0.0),
             }
         };
@@ -217,9 +248,41 @@ fn fill<T: cpal::SizedSample + cpal::FromSample<f32>>(data: &mut [T], channels: 
             }
         }
     }
+    if consumer.is_some() {
+        shared.popped.store(popped, Ordering::Release);
+    }
 }
 
-fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, mut settings: Settings) {
+/// The player thread's side of the sample ring.
+struct Ring {
+    producer: rtrb::Producer<f32>,
+    pushed: u64,
+}
+
+impl Ring {
+    /// Samples waiting to be played (stale ones not counted).
+    fn queued(&self, shared: &Shared) -> usize {
+        let from = shared.popped.load(Ordering::Acquire).max(shared.discard_until.load(Ordering::Acquire));
+        self.pushed.saturating_sub(from) as usize
+    }
+
+    fn push(&mut self, samples: &[f32]) {
+        let n = samples.len().min(self.producer.slots()) & !1;
+        if let Ok(chunk) = self.producer.write_chunk_uninit(n) {
+            chunk.fill_from_iter(samples[..n].iter().copied());
+            self.pushed += n as u64;
+        }
+    }
+
+    /// Drops everything queued: the device skips it.
+    fn clear(&self, shared: &Shared) {
+        shared.discard_until.store(self.pushed, Ordering::Release);
+    }
+}
+
+fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, producer: rtrb::Producer<f32>, mut settings: Settings) {
+    let mut ring = Ring { producer, pushed: 0 };
+    let mut buffering = false;
     let mut last_report: Option<Result<String, String>> = None;
     let mut output = report(open_output(&shared), &events, &mut last_report);
     let mut rate = output.as_ref().map(|o| o.rate).unwrap_or(48000);
@@ -242,7 +305,6 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
             let _ = events.send(Event::State(new));
         }
     };
-    let clear = |shared: &Shared| shared.queue.lock().unwrap().clear();
 
     loop {
         let wait = if state == PlayerState::Playing { Duration::from_millis(4) } else { Duration::from_millis(50) };
@@ -254,7 +316,7 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
         for command in first.into_iter().chain(std::iter::from_fn(|| commands.try_recv().ok())) {
             match command {
                 Command::Load(track, paused) => {
-                    clear(&shared);
+                    ring.clear(&shared);
                     current = Some(track.clone());
                     next = None;
                     mixer.load(track);
@@ -284,14 +346,14 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
                 Command::Pause if state == PlayerState::Playing => set_state(&mut state, PlayerState::Paused, &shared),
                 Command::Pause => {}
                 Command::Stop => {
-                    clear(&shared);
+                    ring.clear(&shared);
                     current = None;
                     next = None;
                     mixer.stop();
                     set_state(&mut state, PlayerState::Stopped, &shared);
                 }
                 Command::Seek(seconds) => {
-                    clear(&shared);
+                    ring.clear(&shared);
                     mixer.seek(seconds);
                     last_position = Instant::now() - POSITION_EVERY;
                 }
@@ -324,7 +386,7 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
                 if o.rate != rate {
                     // Decoders resample to the mixer's rate, so a new rate needs a new mixer.
                     let position = mixer.position();
-                    clear(&shared);
+                    ring.clear(&shared);
                     rate = o.rate;
                     ahead = (AHEAD_SECONDS * rate as f64) as usize * 2;
                     mixer = Mixer::new(rate, settings.clone());
@@ -347,24 +409,42 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
             if output.is_none() {
                 // No device: consume in real time so positions and track ends still advance.
                 let frames = (last_drain.elapsed().as_secs_f64() * rate as f64) as usize;
-                let mut q = shared.queue.lock().unwrap();
-                let n = (frames * 2).min(q.len());
-                q.drain(..n);
+                let n = (frames * 2).min(ring.queued(&shared));
+                if n > 0 {
+                    if let Ok(mut c) = shared.consumer.lock() {
+                        let popped = shared.popped.load(Ordering::Acquire);
+                        let stale = shared.discard_until.load(Ordering::Acquire).saturating_sub(popped) as usize;
+                        let take = (stale + n).min(c.slots());
+                        if let Ok(chunk) = c.read_chunk(take) {
+                            chunk.commit_all();
+                        }
+                        shared.popped.store(popped + take as u64, Ordering::Release);
+                    }
+                }
             }
             last_drain = Instant::now();
+            // A song still downloading: wait (in silence) instead of letting
+            // the decoder block this thread, and resume with some margin.
+            let ready = mixer.ready(if buffering { RESUME_BYTES } else { AHEAD_BYTES });
+            if ready == buffering {
+                let starved = !ready && ring.queued(&shared) == 0;
+                if ready || starved {
+                    buffering = !ready;
+                    let _ = events.send(Event::Buffering(buffering));
+                }
+            }
             loop {
-                let queued = shared.queue.lock().unwrap().len();
-                if queued >= ahead || mixer.is_idle() {
+                if ring.queued(&shared) >= ahead || mixer.is_idle() || !mixer.ready(AHEAD_BYTES) || (buffering && !ready) {
                     break;
                 }
                 mixer.render(&mut block);
-                shared.queue.lock().unwrap().extend(block.iter().copied());
+                ring.push(&block);
                 for event in mixer.take_events() {
                     follow(&event, &mut current, &mut next);
                     let _ = events.send(event);
                 }
             }
-            if mixer.is_idle() && shared.queue.lock().unwrap().is_empty() {
+            if mixer.is_idle() && ring.queued(&shared) == 0 {
                 set_state(&mut state, PlayerState::Stopped, &shared);
             }
         } else {
@@ -378,7 +458,7 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
         if last_position.elapsed() >= POSITION_EVERY {
             last_position = Instant::now();
             if let Some((id, position, duration)) = mixer.position() {
-                let buffered = shared.queue.lock().unwrap().len() as f64 / 2.0 / rate as f64;
+                let buffered = ring.queued(&shared) as f64 / 2.0 / rate as f64;
                 let _ = events.send(Event::Position { id, position: (position - buffered).max(0.0), duration });
             }
         }
@@ -406,4 +486,59 @@ fn report(result: Result<Output, String>, events: &Sender<Event>, last: &mut Opt
         *last = Some(now);
     }
     result.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared_and_ring() -> (Arc<Shared>, Ring) {
+        let (producer, consumer) = rtrb::RingBuffer::new(64);
+        let shared = Arc::new(Shared {
+            consumer: Mutex::new(consumer),
+            popped: AtomicU64::new(0),
+            discard_until: AtomicU64::new(0),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            paused: AtomicBool::new(false),
+            device_lost: AtomicBool::new(false),
+            preferred: Mutex::new(None),
+            device_changed: AtomicBool::new(false),
+        });
+        (shared, Ring { producer, pushed: 0 })
+    }
+
+    #[test]
+    fn the_device_skips_audio_cleared_by_a_seek() {
+        let (shared, mut ring) = shared_and_ring();
+        ring.push(&[9.0; 20]);
+        assert_eq!(ring.queued(&shared), 20);
+        ring.clear(&shared);
+        assert_eq!(ring.queued(&shared), 0);
+        let fresh: Vec<f32> = (1..=8).map(|i| i as f32 / 10.0).collect();
+        ring.push(&fresh);
+        assert_eq!(ring.queued(&shared), 8);
+
+        let mut out = [0f32; 8];
+        let mut level = 1.0;
+        fill(&mut out, 2, &shared, &mut level);
+        assert_eq!(out.to_vec(), fresh);
+        assert_eq!(ring.queued(&shared), 0);
+        // Nothing left: silence, not old samples.
+        fill(&mut out, 2, &shared, &mut level);
+        assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn a_busy_ring_never_makes_the_device_wait() {
+        let (shared, mut ring) = shared_and_ring();
+        ring.push(&[0.5; 16]);
+        let held = shared.consumer.lock().unwrap();
+        let mut out = [1f32; 4];
+        let mut level = 1.0;
+        fill(&mut out, 2, &shared, &mut level);
+        assert!(out.iter().all(|&s| s == 0.0));
+        drop(held);
+        fill(&mut out, 2, &shared, &mut level);
+        assert!(out.iter().all(|&s| s == 0.5));
+    }
 }

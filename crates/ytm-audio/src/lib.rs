@@ -51,6 +51,9 @@ pub trait StreamSource: Send + Sync + std::fmt::Debug {
     /// Whether every byte is there. Until then the decoder reads front to
     /// back, so it never waits on parts far ahead.
     fn is_complete(&self) -> bool;
+    /// Whether the `len` bytes from `from` (or up to the end) are there, so
+    /// reading them will not wait.
+    fn has(&self, from: u64, len: u64) -> bool;
 }
 
 /// A track handed to the player.
@@ -111,6 +114,8 @@ pub enum Event {
         duration: Option<f64>,
     },
     State(PlayerState),
+    /// Playback waits for a download to catch up (`true`), or goes on again.
+    Buffering(bool),
     Error {
         id: u64,
         message: String,

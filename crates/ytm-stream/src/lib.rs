@@ -199,7 +199,16 @@ pub struct Streams {
     gains: std::sync::Mutex<HashMap<String, (f32, Option<f64>)>>,
     in_flight: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     active: std::sync::Mutex<HashMap<String, Arc<Active>>>,
+    /// Streams looked up ahead of time, until their URLs expire.
+    resolved: std::sync::Mutex<HashMap<String, StreamInfo>>,
+    /// The player API path failing in a row; after a few, it is skipped
+    /// for a while and songs go straight to yt-dlp.
+    fast_failures: std::sync::atomic::AtomicU32,
+    fast_off_until: std::sync::Mutex<Option<std::time::Instant>>,
 }
+
+const FAST_FAILURES_TO_SKIP: u32 = 2;
+const FAST_SKIP_FOR: Duration = Duration::from_secs(30 * 60);
 
 impl Streams {
     /// `tools_dir` holds yt-dlp and Deno; `cache` holds downloaded songs.
@@ -214,6 +223,9 @@ impl Streams {
             gains: std::sync::Mutex::new(gains),
             in_flight: Default::default(),
             active: Default::default(),
+            resolved: Default::default(),
+            fast_failures: Default::default(),
+            fast_off_until: Default::default(),
         })
     }
 
@@ -231,8 +243,55 @@ impl Streams {
         !self.active.lock().unwrap().is_empty()
     }
 
+    fn fast_path_on(&self) -> bool {
+        let mut off = self.fast_off_until.lock().unwrap();
+        match *off {
+            Some(until) if std::time::Instant::now() < until => false,
+            Some(_) => {
+                *off = None;
+                self.fast_failures.store(0, std::sync::atomic::Ordering::Relaxed);
+                true
+            }
+            None => true,
+        }
+    }
+
+    fn fast_path_result(&self, ok: bool) {
+        use std::sync::atomic::Ordering;
+        if ok {
+            self.fast_failures.store(0, Ordering::Relaxed);
+        } else if self.fast_failures.fetch_add(1, Ordering::Relaxed) + 1 >= FAST_FAILURES_TO_SKIP {
+            *self.fast_off_until.lock().unwrap() = Some(std::time::Instant::now() + FAST_SKIP_FOR);
+        }
+    }
+
+    /// Looks up a song's stream ahead of time, so starting it later skips
+    /// that step. Does nothing for cached or already looked-up songs.
+    pub async fn prepare(&self, video_id: &str) {
+        if self.cache.get(video_id).is_some() || self.cached_info(video_id).is_some() || self.active.lock().unwrap().contains_key(video_id)
+        {
+            return;
+        }
+        if let Ok(info) = self.resolve(video_id).await {
+            let mut resolved = self.resolved.lock().unwrap();
+            let now = SystemTime::now();
+            resolved.retain(|_, i| i.expires > now);
+            resolved.insert(video_id.to_owned(), info);
+        }
+    }
+
+    /// A looked-up stream whose URLs are good for at least a few more minutes.
+    fn cached_info(&self, video_id: &str) -> Option<StreamInfo> {
+        let soon = SystemTime::now() + Duration::from_secs(300);
+        self.resolved.lock().unwrap().get(video_id).filter(|i| i.expires > soon).cloned()
+    }
+
     /// Finds the stream for a song without downloading it.
     pub async fn resolve(&self, video_id: &str) -> Result<StreamInfo> {
+        if !self.fast_path_on() {
+            let cookies = self.cookies_file.lock().unwrap().clone();
+            return self.tools.resolve(video_id, cookies.as_deref()).await;
+        }
         let fast = async {
             let info = innertube::parse(&innertube::player(&self.http, video_id).await?)?;
             info.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?;
@@ -242,7 +301,13 @@ impl Streams {
             Ok(info) => Ok(info),
             Err(fast_error) => {
                 let cookies = self.cookies_file.lock().unwrap().clone();
-                self.tools.resolve(video_id, cookies.as_deref()).await.map_err(|e| match e {
+                let result = self.tools.resolve(video_id, cookies.as_deref()).await;
+                // Only counts against the fast path when yt-dlp could play the
+                // song: a song refused everywhere says nothing about the path.
+                if result.is_ok() {
+                    self.fast_path_result(false);
+                }
+                result.map_err(|e| match e {
                     Error::Tool(_) | Error::Io(_) => fast_error,
                     other => other,
                 })
@@ -304,11 +369,21 @@ impl Streams {
                 duration: active.duration,
             });
         }
-        let info = self.resolve(video_id).await?;
+        let looked_up = self.resolved.lock().unwrap().remove(video_id);
+        let info = match looked_up {
+            Some(info) if info.expires > SystemTime::now() + Duration::from_secs(60) => info,
+            _ => self.resolve(video_id).await?,
+        };
         match self.start(video_id, &info, progress.clone()).await {
-            Ok(opened) => Ok(opened),
+            Ok(opened) => {
+                if info.source != "yt-dlp" {
+                    self.fast_path_result(true);
+                }
+                Ok(opened)
+            }
             // URLs from the fast path can be refused while yt-dlp's still work.
             Err(error) if info.source != "yt-dlp" => {
+                self.fast_path_result(false);
                 let cookies = self.cookies_file.lock().unwrap().clone();
                 let Ok(mut other) = self.tools.resolve(video_id, cookies.as_deref()).await else { return Err(error) };
                 other.loudness_db = other.loudness_db.or(info.loudness_db);
@@ -323,7 +398,8 @@ impl Streams {
     async fn start(self: &Arc<Self>, video_id: &str, info: &StreamInfo, progress: Progress) -> Result<Opened> {
         let format = info.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
         let user_agent = info.user_agent.clone();
-        let (first, total) = get_range(&self.http, &format.url, &user_agent, 0, download::PART).await?;
+        let head = format.content_length.map_or(download::HEAD, |t| t.min(download::HEAD));
+        let (first, total) = get_range(&self.http, &format.url, &user_agent, 0, head).await?;
         let total = format.content_length.or(total).unwrap_or(first.len() as u64);
         if total == 0 {
             return Err(Error::Download("empty file".into()));
@@ -546,7 +622,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn plays_from_the_first_part_and_downloads_the_rest_in_parallel() {
-        let body: Vec<u8> = (0..(download::PART * 8 + 1234)).map(|i| (i * 7 % 256) as u8).collect();
+        // Parts of 64, 64, 128, 128 KB, then 4 × 256 KB and a bit.
+        let body: Vec<u8> = (0..(384 * 1024 + download::PART * 4 + 1234)).map(|i| (i * 7 % 256) as u8).collect();
         let (url, requests) = range_server(body.clone(), Duration::from_millis(150)).await;
         let dir = std::env::temp_dir().join(format!("ytm-stream-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -577,6 +654,7 @@ mod tests {
         assert!(streams.is_downloading());
         assert_eq!(buffer.finished().await, Status::Saved);
         // Eight more parts over four connections: about two rounds, not eight.
+        assert_eq!(buffer.parts(), 9);
         assert!(started.elapsed() < Duration::from_millis(150 * 5), "{:?}", started.elapsed());
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 9);
         assert_eq!(std::fs::read(streams.cache.path("abc")).unwrap(), body);

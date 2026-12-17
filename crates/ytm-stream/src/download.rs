@@ -10,8 +10,12 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// Size of one ranged request.
+/// Size of most ranged requests.
 pub const PART: u64 = 256 * 1024;
+/// The first parts are smaller, so the song can start sooner.
+const FIRST_PARTS: [u64; 4] = [HEAD, 64 * 1024, 128 * 1024, 128 * 1024];
+/// Size of the first part, fetched before the song starts.
+pub const HEAD: u64 = 64 * 1024;
 /// Connections per song.
 pub const CONNECTIONS: usize = 4;
 
@@ -40,6 +44,8 @@ struct State {
 /// number of readers.
 pub struct Buffer {
     total: u64,
+    /// Where each part starts, then the total.
+    bounds: Vec<u64>,
     state: Mutex<State>,
     changed: Condvar,
     status: tokio::sync::watch::Sender<Status>,
@@ -53,9 +59,19 @@ impl std::fmt::Debug for Buffer {
 
 impl Buffer {
     pub fn new(total: u64) -> Arc<Self> {
-        let parts = total.div_ceil(PART) as usize;
+        let mut bounds = vec![0];
+        let mut at = 0;
+        for size in FIRST_PARTS.into_iter().chain(std::iter::repeat(PART)) {
+            if at >= total {
+                break;
+            }
+            at = (at + size).min(total);
+            bounds.push(at);
+        }
+        let parts = bounds.len() - 1;
         Arc::new(Self {
             total,
+            bounds,
             state: Mutex::new(State {
                 data: vec![0; total as usize],
                 arrived: vec![false; parts],
@@ -78,13 +94,27 @@ impl Buffer {
     }
 
     pub fn parts(&self) -> usize {
-        self.total.div_ceil(PART) as usize
+        self.bounds.len() - 1
     }
 
     /// Byte range of a part, end exclusive.
     pub fn range(&self, part: usize) -> (u64, u64) {
-        let start = part as u64 * PART;
-        (start, (start + PART).min(self.total))
+        (self.bounds[part], self.bounds[part + 1])
+    }
+
+    /// The part that holds byte `at`.
+    fn part_at(&self, at: u64) -> usize {
+        self.bounds.partition_point(|&b| b <= at).saturating_sub(1).min(self.parts().saturating_sub(1))
+    }
+
+    /// Whether the `len` bytes from `from` (or up to the end) have arrived.
+    pub fn has(&self, from: u64, len: u64) -> bool {
+        let end = (from + len).min(self.total);
+        if from >= end {
+            return true;
+        }
+        let state = self.state.lock().unwrap();
+        (self.part_at(from)..=self.part_at(end - 1)).all(|i| state.arrived[i])
     }
 
     /// A part nobody is fetching yet: first the ones a reader waits for,
@@ -94,7 +124,7 @@ impl Buffer {
         if state.error.is_some() {
             return None;
         }
-        let from = ((state.wanted / PART) as usize).min(state.taken.len());
+        let from = if state.wanted >= self.total { 0 } else { self.part_at(state.wanted) };
         let part = (from..state.taken.len()).chain(0..from).find(|&i| !state.taken[i])?;
         state.taken[part] = true;
         Some(part)
@@ -182,7 +212,7 @@ impl Read for Reader {
         if self.position >= total || out.is_empty() {
             return Ok(0);
         }
-        let part = (self.position / PART) as usize;
+        let part = self.buffer.part_at(self.position);
         let (_, end) = self.buffer.range(part);
         let mut state = self.buffer.state.lock().unwrap();
         loop {
@@ -224,10 +254,12 @@ mod tests {
 
     #[test]
     fn reader_waits_for_parts_and_steers_the_order() {
-        let total = PART * 3 + 10;
+        let total = 64 * 1024 * 2 + 128 * 1024 * 2 + PART + 10;
         let source: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
         let buffer = Buffer::new(total);
-        assert_eq!(buffer.parts(), 4);
+        assert_eq!(buffer.parts(), 6);
+        assert_eq!(buffer.range(0), (0, 64 * 1024));
+        assert_eq!(buffer.range(5), (total - 10, total));
         let part = |i: usize| {
             let (s, e) = buffer.range(i);
             source[s as usize..e as usize].to_vec()
@@ -236,27 +268,35 @@ mod tests {
         assert!(buffer.put(0, &part(0)));
         assert!(!buffer.put(1, &[1, 2, 3]), "wrong size is refused");
 
-        // A reader that jumps to the third part makes it the next one fetched.
+        // A reader that jumps to the fourth part makes it the next one fetched.
+        let at = buffer.range(3).0 + 5;
         let mut reader = buffer.reader();
-        reader.seek(SeekFrom::Start(PART * 2 + 5)).unwrap();
+        reader.seek(SeekFrom::Start(at)).unwrap();
         let waiting = std::thread::spawn(move || {
             let mut got = vec![0u8; 4];
             reader.read_exact(&mut got).unwrap();
             got
         });
         std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(buffer.take_part(), Some(2));
-        assert!(buffer.put(2, &part(2)));
-        let at = (PART * 2 + 5) as usize;
-        assert_eq!(waiting.join().unwrap(), source[at..at + 4]);
-
         assert_eq!(buffer.take_part(), Some(3));
-        assert_eq!(buffer.take_part(), Some(1));
-        assert_eq!(buffer.take_part(), None);
-        assert!(buffer.put(1, &part(1)));
-        assert!(!buffer.is_complete());
         assert!(buffer.put(3, &part(3)));
+        let at = at as usize;
+        assert_eq!(waiting.join().unwrap(), source[at..at + 4]);
+        assert!(buffer.has(at as u64, 100));
+        assert!(!buffer.has(at as u64, PART));
+
+        assert_eq!(buffer.take_part(), Some(4));
+        assert_eq!(buffer.take_part(), Some(5));
+        assert_eq!(buffer.take_part(), Some(1));
+        assert_eq!(buffer.take_part(), Some(2));
+        assert_eq!(buffer.take_part(), None);
+        for i in [1, 2, 4] {
+            assert!(buffer.put(i, &part(i)));
+        }
+        assert!(!buffer.is_complete());
+        assert!(buffer.put(5, &part(5)));
         assert!(buffer.is_complete());
+        assert!(buffer.has(total - 3, 100), "reaching the end counts");
         let mut all = Vec::new();
         buffer.reader().read_to_end(&mut all).unwrap();
         assert_eq!(all, source);
@@ -264,7 +304,7 @@ mod tests {
 
     #[test]
     fn a_failed_download_ends_waiting_readers() {
-        let buffer = Buffer::new(PART * 2);
+        let buffer = Buffer::new(PART * 4);
         let mut reader = buffer.reader();
         let waiting = std::thread::spawn(move || reader.read(&mut [0u8; 8]).map_err(|e| e.to_string()));
         std::thread::sleep(Duration::from_millis(50));

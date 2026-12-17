@@ -20,6 +20,9 @@ impl StreamSource for Download {
     fn is_complete(&self) -> bool {
         self.0.is_complete()
     }
+    fn has(&self, from: u64, len: u64) -> bool {
+        self.0.has(from, len)
+    }
 }
 
 /// A fragmented MP4 laid out like YouTube's audio (ftyp, moov, sidx, then
@@ -103,4 +106,39 @@ fn resumes_at_a_saved_position() {
     let rest = decode_all(&mut decoder);
     assert!((27.0..28.0).contains(&rest), "{rest}");
     feeder.join().unwrap();
+}
+
+#[test]
+fn the_player_waits_for_a_slow_download_without_blocking() {
+    use ytm_audio::{Event, Player, Settings, TrackRequest};
+    let bytes = song();
+    let buffer = Buffer::new(bytes.len() as u64);
+    let part = |i: usize| {
+        let (s, e) = buffer.range(i);
+        bytes[s as usize..e as usize].to_vec()
+    };
+    assert_eq!(buffer.take_part(), Some(0));
+    assert!(buffer.put(0, &part(0)));
+
+    let (player, events) = Player::start(Settings::default());
+    player.load(TrackRequest::new(1, Source::Stream(Arc::new(Download(buffer.clone())))), false);
+    let wait_for = |what: &dyn Fn(&Event) -> bool, within: Duration| {
+        let deadline = Instant::now() + within;
+        while let Ok(event) = events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            if what(&event) {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(wait_for(&|e| *e == Event::Buffering(true), Duration::from_secs(3)), "no buffering with only the first part");
+    // The audio thread still answers while it waits.
+    player.pause();
+    assert!(wait_for(&|e| matches!(e, Event::State(ytm_audio::PlayerState::Paused)), Duration::from_secs(1)));
+    player.play();
+    while let Some(i) = buffer.take_part() {
+        assert!(buffer.put(i, &part(i)));
+    }
+    assert!(wait_for(&|e| *e == Event::Buffering(false), Duration::from_secs(3)), "did not resume");
+    assert!(wait_for(&|e| matches!(e, Event::Position { position, .. } if *position > 0.3), Duration::from_secs(3)), "no progress");
 }

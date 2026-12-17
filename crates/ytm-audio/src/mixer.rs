@@ -95,6 +95,13 @@ impl Mixer {
         self.audible().map(|p| (p.id, p.decoder.position(), p.duration))
     }
 
+    /// Whether rendering can go on without waiting for a download.
+    pub fn ready(&self, ahead: u64) -> bool {
+        let current = self.current.as_ref().is_none_or(|p| p.decoder.ready(ahead));
+        let next = self.fade.is_none() || self.next.as_ref().is_none_or(|p| p.decoder.ready(ahead));
+        current && next
+    }
+
     pub fn is_idle(&self) -> bool {
         self.current.is_none()
     }
