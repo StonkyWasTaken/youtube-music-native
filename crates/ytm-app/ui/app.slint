@@ -218,129 +218,152 @@ component PlayerBar inherits Rectangle {
         secondary: Store.download-progress;
         committed(v) => { Actions.seek(v * Store.duration); }
     }
-    HorizontalLayout {
-        x: 0;
+    // The controls sit in the exact middle whatever the song's title, so
+    // they never move under the mouse when the song changes.
+    property <length> side: (root.width - transport.width) / 2 - 32px;
+    property <string> elapsed: format-time(seek.dragging ? seek.drag-value * Store.duration : Store.position);
+    transport := HorizontalLayout {
+        x: (root.width - self.width) / 2;
         y: 0;
-        width: root.width;
+        width: 360px;
         height: root.height;
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 16px;
-        // Transport
-        HorizontalLayout {
-            spacing: 4px;
-            alignment: center;
-            IconButton { icon: Icons.previous; y: (parent.height - self.height) / 2; clicked => { Actions.previous(); } }
-            Rectangle {
-                width: 52px;
-                if Store.buffering: Spinner { size: 40px; }
-                if !Store.buffering: IconButton {
-                    size: 52px;
-                    icon-size: 30px;
-                    icon: Store.playing ? Icons.pause : Icons.play;
-                    enabled: Store.has-track;
-                    clicked => { Actions.toggle-play(); }
-                }
+        spacing: 8px;
+        alignment: center;
+        Text {
+            text: Store.has-track ? root.elapsed : "";
+            width: 48px;
+            color: Theme.text-dim;
+            font-size: Theme.font-small;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        IconButton {
+            icon: Icons.shuffle;
+            active: Store.shuffle;
+            y: (parent.height - self.height) / 2;
+            clicked => { Actions.toggle-shuffle(); }
+        }
+        IconButton { icon: Icons.previous; y: (parent.height - self.height) / 2; clicked => { Actions.previous(); } }
+        Rectangle {
+            width: 52px;
+            height: 52px;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: Store.buffering || !Store.has-track ? transparent : play-touch.has-hover ? Theme.text.darker(12%) : Theme.text;
+            animate background { duration: 120ms; }
+            if Store.buffering: Spinner { size: 40px; }
+            if !Store.buffering: Icon {
+                icon: Store.playing ? Icons.pause : Icons.play;
+                width: 28px;
+                height: 28px;
+                color: Store.has-track ? Theme.player : Theme.text-faint;
             }
-            IconButton { icon: Icons.next; y: (parent.height - self.height) / 2; clicked => { Actions.next(); } }
-            Text {
-                text: format-time(seek.dragging ? seek.drag-value * Store.duration : Store.position) + " / " + format-time(Store.duration);
-                color: Theme.text-dim;
-                font-size: Theme.font-small;
-                vertical-alignment: center;
-                width: 96px;
+            play-touch := TouchArea {
+                enabled: Store.has-track;
+                mouse-cursor: pointer;
+                clicked => { Actions.toggle-play(); }
             }
         }
-        // Current song
-        HorizontalLayout {
-            spacing: 12px;
+        IconButton { icon: Icons.next; y: (parent.height - self.height) / 2; clicked => { Actions.next(); } }
+        IconButton {
+            icon: Store.repeat == 2 ? Icons.repeat-one : Icons.repeat;
+            active: Store.repeat > 0;
+            y: (parent.height - self.height) / 2;
+            clicked => { Actions.cycle-repeat(); }
+        }
+        Text {
+            text: Store.has-track ? format-time(Store.duration) : "";
+            width: 48px;
+            color: Theme.text-dim;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+        }
+    }
+    // Current song
+    HorizontalLayout {
+        x: 16px;
+        y: 0;
+        width: max(0px, root.side);
+        height: root.height;
+        spacing: 12px;
+        if Store.has-track: Artwork {
+            width: 56px;
+            height: 56px;
+            y: (parent.height - self.height) / 2;
+            source: Store.now-thumb;
+            TouchArea { mouse-cursor: pointer; clicked => { Actions.open-now-playing(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
             horizontal-stretch: 1;
-            alignment: center;
-            if Store.has-track: Artwork {
-                width: 56px;
-                height: 56px;
-                y: (parent.height - self.height) / 2;
-                source: Store.now-thumb;
-                TouchArea { mouse-cursor: pointer; clicked => { Actions.open-now-playing(); } }
+            min-width: 0;
+            Text {
+                text: Store.has-track ? Store.now-title : "";
+                color: Theme.text;
+                font-weight: 600;
+                overflow: elide;
             }
-            VerticalLayout {
-                alignment: center;
-                spacing: 3px;
-                max-width: 420px;
-                Text {
-                    text: Store.has-track ? Store.now-title : "";
-                    color: Theme.text;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                LinkText {
-                    text: Store.now-artists + (Store.now-album != "" ? " • " + Store.now-album : "");
-                    link: Store.now-artist-id != "";
-                    clicked => { Actions.open-artist(Store.now-artist-id); }
-                }
-            }
-            if Store.has-track: HorizontalLayout {
-                spacing: 0;
-                IconButton {
-                    icon: Icons.thumb-down;
-                    icon-size: 20px;
-                    active: Store.rating == -1;
-                    y: (parent.height - self.height) / 2;
-                    clicked => { Actions.rate(Store.rating == -1 ? 0 : -1); }
-                }
-                IconButton {
-                    icon: Store.rating == 1 ? Icons.heart : Icons.heart-outline;
-                    active: Store.rating == 1;
-                    y: (parent.height - self.height) / 2;
-                    clicked => { Actions.rate(Store.rating == 1 ? 0 : 1); }
-                }
+            LinkText {
+                text: Store.now-artists + (Store.now-album != "" ? " • " + Store.now-album : "");
+                link: Store.now-artist-id != "";
+                clicked => { Actions.open-artist(Store.now-artist-id); }
             }
         }
-        // Volume and modes
-        HorizontalLayout {
-            spacing: 4px;
-            alignment: end;
+        if Store.has-track: HorizontalLayout {
+            spacing: 0;
             IconButton {
-                icon: Store.muted || Store.volume == 0 ? Icons.volume-off : Icons.volume;
+                icon: Store.rating == 1 ? Icons.heart : Icons.heart-outline;
+                icon-size: 20px;
+                active: Store.rating == 1;
                 y: (parent.height - self.height) / 2;
-                clicked => { Actions.toggle-mute(); }
-            }
-            Bar {
-                width: 110px;
-                y: (parent.height - self.height) / 2;
-                value: Store.muted ? 0 : Store.volume;
-                fill: Theme.text;
-                changed(v) => { Actions.set-volume(v); }
-                committed(v) => { Actions.set-volume(v); }
+                clicked => { Actions.rate(Store.rating == 1 ? 0 : 1); }
             }
             IconButton {
-                icon: Store.repeat == 2 ? Icons.repeat-one : Icons.repeat;
-                active: Store.repeat > 0;
+                icon: Icons.thumb-down;
+                icon-size: 20px;
+                active: Store.rating == -1;
                 y: (parent.height - self.height) / 2;
-                clicked => { Actions.cycle-repeat(); }
+                clicked => { Actions.rate(Store.rating == -1 ? 0 : -1); }
             }
-            IconButton {
-                icon: Icons.shuffle;
-                active: Store.shuffle;
-                y: (parent.height - self.height) / 2;
-                clicked => { Actions.toggle-shuffle(); }
+        }
+    }
+    // Volume and panels
+    HorizontalLayout {
+        x: root.width - 16px - self.width;
+        y: 0;
+        width: max(0px, root.side);
+        height: root.height;
+        spacing: 4px;
+        alignment: end;
+        IconButton {
+            icon: Icons.lyrics;
+            active: Store.side-open && Store.side-tab == "lyrics";
+            y: (parent.height - self.height) / 2;
+            clicked => {
+                if Store.side-open && Store.side-tab == "lyrics" { Store.side-open = false; } else { Store.side-tab = "lyrics"; Store.side-open = true; }
             }
-            IconButton {
-                icon: Icons.lyrics;
-                active: Store.side-open && Store.side-tab == "lyrics";
-                y: (parent.height - self.height) / 2;
-                clicked => {
-                    if Store.side-open && Store.side-tab == "lyrics" { Store.side-open = false; } else { Store.side-tab = "lyrics"; Store.side-open = true; }
-                }
+        }
+        IconButton {
+            icon: Icons.queue;
+            active: Store.side-open && Store.side-tab == "queue";
+            y: (parent.height - self.height) / 2;
+            clicked => {
+                if Store.side-open && Store.side-tab == "queue" { Store.side-open = false; } else { Store.side-tab = "queue"; Store.side-open = true; }
             }
-            IconButton {
-                icon: Icons.queue;
-                active: Store.side-open && Store.side-tab == "queue";
-                y: (parent.height - self.height) / 2;
-                clicked => {
-                    if Store.side-open && Store.side-tab == "queue" { Store.side-open = false; } else { Store.side-tab = "queue"; Store.side-open = true; }
-                }
-            }
+        }
+        IconButton {
+            icon: Store.muted || Store.volume == 0 ? Icons.volume-off : Icons.volume;
+            y: (parent.height - self.height) / 2;
+            clicked => { Actions.toggle-mute(); }
+        }
+        Bar {
+            width: clamp(root.side - 136px, 40px, 110px);
+            y: (parent.height - self.height) / 2;
+            value: Store.muted ? 0 : Store.volume;
+            fill: Theme.text;
+            changed(v) => { Actions.set-volume(v); }
+            committed(v) => { Actions.set-volume(v); }
         }
     }
     function format-time(seconds: float) -> string {
