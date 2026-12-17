@@ -78,3 +78,115 @@ pub fn state(ui: &AppWindow) -> (f32, f32, bool) {
     let size = window.size().to_logical(window.scale_factor());
     (size.width, size.height, window.is_maximized())
 }
+
+/// Wires the app's own title bar: moving, resizing and the window buttons.
+pub fn install(ui: &AppWindow) {
+    use crate::{Actions, Store};
+    use slint::winit_030::{winit::window::ResizeDirection, WinitWindowAccessor};
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    let actions = ui.global::<Actions>();
+    let weak = ui.as_weak();
+    let last_press: Cell<Option<Instant>> = Cell::new(None);
+    actions.on_window_drag(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        // A second press soon after the first is a double click: maximize.
+        let double = last_press.get().is_some_and(|t| t.elapsed() < Duration::from_millis(450));
+        if double {
+            last_press.set(None);
+            toggle_maximized(&ui);
+        } else {
+            last_press.set(Some(Instant::now()));
+            ui.window().with_winit_window(|w| w.drag_window());
+        }
+    });
+    let weak = ui.as_weak();
+    actions.on_window_minimize(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.window().set_minimized(true);
+        }
+    });
+    let weak = ui.as_weak();
+    actions.on_window_maximize(move || {
+        if let Some(ui) = weak.upgrade() {
+            toggle_maximized(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    actions.on_window_close(move || {
+        if let Some(ui) = weak.upgrade() {
+            // Goes through close_requested, which saves the window state.
+            ui.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        }
+    });
+    let weak = ui.as_weak();
+    actions.on_window_resize(move |direction| {
+        let Some(ui) = weak.upgrade() else { return };
+        let direction = match direction.as_str() {
+            "n" => ResizeDirection::North,
+            "s" => ResizeDirection::South,
+            "e" => ResizeDirection::East,
+            "w" => ResizeDirection::West,
+            "ne" => ResizeDirection::NorthEast,
+            "nw" => ResizeDirection::NorthWest,
+            "se" => ResizeDirection::SouthEast,
+            _ => ResizeDirection::SouthWest,
+        };
+        ui.window().with_winit_window(|w| w.drag_resize_window(direction));
+    });
+    let weak = ui.as_weak();
+    actions.on_window_changed(move || {
+        if let Some(ui) = weak.upgrade() {
+            let maximized = ui.window().is_maximized();
+            let store = ui.global::<Store>();
+            if store.get_maximized() != maximized {
+                store.set_maximized(maximized);
+            }
+        }
+    });
+    decorate(ui.as_weak(), 0);
+}
+
+fn toggle_maximized(ui: &AppWindow) {
+    let window = ui.window();
+    window.set_maximized(!window.is_maximized());
+}
+
+/// On Windows, gives the frameless window its shadow and rounded corners.
+/// The native window only exists once the event loop runs, so this retries.
+fn decorate(ui: slint::Weak<AppWindow>, attempt: u32) {
+    use slint::winit_030::WinitWindowAccessor;
+    let Some(window) = ui.upgrade() else { return };
+    if !window.window().has_winit_window() {
+        if attempt < 50 {
+            slint::Timer::single_shot(Duration::from_millis(100), move || decorate(ui, attempt + 1));
+        }
+        return;
+    }
+    window.window().with_winit_window(|w| {
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            use slint::winit_030::winit::platform::windows::WindowExtWindows;
+            w.set_undecorated_shadow(true);
+            if let Ok(handle) = w.window_handle() {
+                if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+                    let preference = DWMWCP_ROUND;
+                    // Windows 10 ignores this; Windows 11 rounds the corners.
+                    unsafe {
+                        DwmSetWindowAttribute(
+                            h.hwnd.get() as _,
+                            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                            &preference as *const _ as *const _,
+                            std::mem::size_of_val(&preference) as u32,
+                        );
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = w;
+    });
+}

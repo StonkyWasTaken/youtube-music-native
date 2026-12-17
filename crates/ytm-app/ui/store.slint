@@ -54,6 +54,8 @@ export struct Choice {
 }
 
 export global Store {
+    // Window
+    in-out property <bool> maximized;
     // Navigation
     in-out property <string> page: "home";
     in-out property <bool> can-back;
@@ -171,6 +173,13 @@ export global Store {
 }
 
 export global Actions {
+    // Window (the app draws its own title bar)
+    callback window-drag();
+    callback window-minimize();
+    callback window-maximize();
+    callback window-close();
+    callback window-resize(string);
+    callback window-changed();
     // Navigation
     callback go(string /* page */);
     callback back();

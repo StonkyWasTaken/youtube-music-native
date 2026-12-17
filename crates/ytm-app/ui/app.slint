@@ -38,10 +38,59 @@ component NavItem inherits Rectangle {
     }
 }
 
+component CaptionButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> danger;
+    callback clicked();
+    width: 46px;
+    height: 34px;
+    background: touch.pressed ? (root.danger ? #c50f1f : Theme.surface-hover)
+        : touch.has-hover ? (root.danger ? #e81123 : Theme.surface) : transparent;
+    Icon {
+        icon: root.icon;
+        width: 15px;
+        height: 15px;
+        color: root.danger && touch.has-hover ? white : Theme.text-dim;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component WindowControls inherits Rectangle {
+    width: 138px;
+    height: 34px;
+    HorizontalLayout {
+        CaptionButton { icon: Icons.win-minimize; clicked => { Actions.window-minimize(); } }
+        CaptionButton { icon: Store.maximized ? Icons.win-restore : Icons.win-maximize; clicked => { Actions.window-maximize(); } }
+        CaptionButton { icon: Icons.win-close; danger: true; clicked => { Actions.window-close(); } }
+    }
+}
+
+// Empty space that moves the window; a double click maximizes it.
+component DragArea inherits TouchArea {
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            Actions.window-drag();
+        }
+    }
+}
+
+component ResizeEdge inherits TouchArea {
+    in property <string> direction;
+    mouse-cursor: direction == "n" || direction == "s" ? MouseCursor.ns-resize
+        : direction == "e" || direction == "w" ? MouseCursor.ew-resize
+        : direction == "ne" || direction == "sw" ? MouseCursor.nesw-resize : MouseCursor.nwse-resize;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            Actions.window-resize(root.direction);
+        }
+    }
+}
+
 component Sidebar inherits Rectangle {
     in property <bool> collapsed;
     width: collapsed ? 76px : 232px;
     background: Theme.sidebar;
+    DragArea { height: 66px; y: 0; }
     VerticalLayout {
         padding: 12px;
         spacing: 4px;
@@ -362,9 +411,11 @@ component LyricsView inherits Rectangle {
 component SidePanel inherits Rectangle {
     width: 380px;
     background: Theme.sidebar;
+    DragArea { height: 40px; y: 0; }
     VerticalLayout {
         HorizontalLayout {
             padding: 12px;
+            padding-top: 40px;
             spacing: 8px;
             Pill { text: "Up next"; selected: Store.side-tab == "queue"; clicked => { Store.side-tab = "queue"; } }
             Pill { text: "Lyrics"; selected: Store.side-tab == "lyrics"; clicked => { Store.side-tab = "lyrics"; } }
@@ -449,6 +500,8 @@ export component AppWindow inherits Window {
     min-height: 560px;
     background: Theme.background;
     default-font-size: Theme.font-body;
+    no-frame: true;
+    property <bool> side-wide: Store.side-open && Store.page != "now-playing" && Theme.window-width > 1100px;
     callback key-pressed(string, bool) -> bool;
     callback focus-search();
     focus-search => { search.focus-search(); }
@@ -467,13 +520,15 @@ export component AppWindow inherits Window {
                 if Store.layout != "focus": Sidebar { collapsed: Store.layout == "compact" || Theme.window-width < 980px; }
                 VerticalLayout {
                     horizontal-stretch: 1;
-                    // Top bar
-                    HorizontalLayout {
+                    // Top bar; its empty space moves the window.
+                    Rectangle {
+                      height: 66px;
+                      DragArea { }
+                      HorizontalLayout {
                         padding: 12px;
                         padding-left: 20px;
-                        padding-right: 20px;
+                        padding-right: root.side-wide ? 20px : 158px;
                         spacing: 8px;
-                        height: 66px;
                         IconButton { icon: Icons.back; enabled: Store.can-back; clicked => { Actions.back(); } }
                         IconButton { icon: Icons.forward; enabled: Store.can-forward; clicked => { Actions.forward(); } }
                         if Store.layout == "focus": IconButton { icon: Icons.home; clicked => { Actions.go("home"); } }
@@ -496,6 +551,7 @@ export component AppWindow inherits Window {
                                 clicked => { if Store.signed-in { Actions.go("library"); } else { Actions.sign-in(); } }
                             }
                         }
+                      }
                     }
                     Rectangle {
                         vertical-stretch: 1;
@@ -570,6 +626,18 @@ export component AppWindow inherits Window {
             overflow: elide;
         }
     }
+    WindowControls { x: root.width - self.width; y: 0; }
+    if !Store.maximized: Rectangle {
+        ResizeEdge { direction: "n"; x: 8px; y: 0; width: parent.width - 16px; height: 4px; }
+        ResizeEdge { direction: "s"; x: 8px; y: parent.height - 5px; width: parent.width - 16px; height: 5px; }
+        ResizeEdge { direction: "w"; x: 0; y: 8px; width: 5px; height: parent.height - 16px; }
+        ResizeEdge { direction: "e"; x: parent.width - 5px; y: 8px; width: 5px; height: parent.height - 16px; }
+        ResizeEdge { direction: "nw"; x: 0; y: 0; width: 8px; height: 8px; }
+        ResizeEdge { direction: "ne"; x: parent.width - 8px; y: 0; width: 8px; height: 8px; }
+        ResizeEdge { direction: "sw"; x: 0; y: parent.height - 8px; width: 8px; height: 8px; }
+        ResizeEdge { direction: "se"; x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px; }
+    }
     init => { keys.focus(); Theme.window-width = self.width; }
-    changed width => { Theme.window-width = self.width; }
+    changed width => { Theme.window-width = self.width; Actions.window-changed(); }
+    changed height => { Actions.window-changed(); }
 }

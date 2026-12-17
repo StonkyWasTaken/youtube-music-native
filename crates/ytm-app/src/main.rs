@@ -31,6 +31,7 @@ fn main() {
     app::APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     let (width, height, maximized) = app.window_state();
     window::restore(&ui, width, height, maximized);
+    window::install(&ui);
     if let Some(listener) = listener {
         window::listen(listener, ui.as_weak());
     }
