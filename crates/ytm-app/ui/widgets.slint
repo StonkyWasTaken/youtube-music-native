@@ -127,56 +127,60 @@ export component CardView inherits Rectangle {
     in property <length> size: Theme.card-size;
     width: size;
     height: size + 58px;
-    art := Artwork {
-        x: 0;
-        y: 0;
-        width: root.size;
-        height: root.size;
-        source: root.card.thumb;
-        round: root.card.round;
-        radius: Theme.radius;
-    }
-    // Dim and show a play button on hover.
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: root.size;
-        height: root.size;
-        border-radius: art.border-radius;
-        background: touch.has-hover ? #00000050 : transparent;
-        animate background { duration: 150ms; }
-    }
+    // The play button sits inside the card's TouchArea, so hovering it keeps
+    // the card hovered instead of hiding the button again (which flickered).
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { Actions.open-card(root.card); }
-    }
-    if touch.has-hover && root.card.kind != "artist" && root.card.kind != "page": IconButton {
-        x: root.size - self.width - 10px;
-        y: root.size - self.height - 10px;
-        size: 44px;
-        icon: Icons.play;
-        filled: true;
-        clicked => { Actions.play-card(root.card); }
-    }
-    VerticalLayout {
-        x: 0;
-        y: root.size + 8px;
-        width: root.size;
-        spacing: 2px;
-        Text {
-            text: root.card.title;
-            color: Theme.text;
-            font-size: Theme.font-body;
-            font-weight: 600;
-            overflow: elide;
-            horizontal-alignment: root.card.round ? center : left;
+        art := Artwork {
+            x: 0;
+            y: 0;
+            width: root.size;
+            height: root.size;
+            source: root.card.thumb;
+            round: root.card.round;
+            radius: Theme.radius;
         }
-        Text {
-            text: root.card.subtitle;
-            color: Theme.text-dim;
-            font-size: Theme.font-small;
-            overflow: elide;
-            horizontal-alignment: root.card.round ? center : left;
+        // Dim and show a play button on hover.
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: root.size;
+            height: root.size;
+            border-radius: art.border-radius;
+            background: touch.has-hover ? #00000050 : transparent;
+            animate background { duration: 150ms; }
+        }
+        if touch.has-hover && root.card.kind != "artist" && root.card.kind != "page": IconButton {
+            x: root.size - self.width - 10px;
+            y: root.size - self.height - 10px;
+            size: 44px;
+            icon: Icons.play;
+            filled: true;
+            clicked => { Actions.play-card(root.card); }
+        }
+        VerticalLayout {
+            x: 0;
+            y: root.size + 8px;
+            width: root.size;
+            height: 50px;
+            spacing: 2px;
+            alignment: start;
+            Text {
+                text: root.card.title;
+                color: Theme.text;
+                font-size: Theme.font-body;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-alignment: root.card.round ? center : left;
+            }
+            Text {
+                text: root.card.subtitle;
+                color: Theme.text-dim;
+                font-size: Theme.font-small;
+                overflow: elide;
+                horizontal-alignment: root.card.round ? center : left;
+            }
         }
     }
 }
@@ -205,16 +209,14 @@ export component TrackRowView inherits Rectangle {
     border-radius: 8px;
     background: track.playing ? Theme.surface : touch.has-hover ? Theme.surface : transparent;
     opacity: track.playable ? 1 : 0.5;
+    // The row's buttons sit inside its TouchArea, so hovering them keeps the
+    // row hovered (sibling TouchAreas would hide them again and flicker).
     touch := TouchArea {
         mouse-cursor: pointer;
-        double-clicked => {
+        clicked => {
             if root.queue-mode { Actions.queue-play(root.track.index); } else { Actions.play-track(root.context, root.track.index); }
         }
-        clicked => {
-            if root.queue-mode { Actions.queue-play(root.track.index); }
-        }
-    }
-    HorizontalLayout {
+      HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 12px;
@@ -327,6 +329,7 @@ export component TrackRowView inherits Rectangle {
             horizontal-alignment: right;
             min-width: 40px;
         }
+      }
     }
 }
 

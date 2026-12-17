@@ -194,7 +194,8 @@ impl App {
             cookies: Mutex::new(cookies),
             liked: Mutex::new(HashSet::new()),
         });
-        if let Some(c) = app.cookies.lock().unwrap().as_deref() {
+        let cookies = app.cookies.lock().unwrap().clone();
+        if let Some(c) = cookies.as_deref() {
             app.write_cookie_file(c);
         }
         let weak = Arc::downgrade(&app);
@@ -1420,12 +1421,14 @@ impl App {
             // Leave the current song's download a head start.
             tokio::time::sleep(Duration::from_millis(1500)).await;
             if let Ok(f) = app.streams.fetch(&entry.track.video_id, |_, _| {}).await {
-                let mut now = app.now.lock().unwrap();
-                if now.uid != current_uid || now.preloaded.is_some() {
+                // Lock order everywhere: `queue` before `now`. Taking `now` first
+                // here deadlocked with the radio task and froze the window.
+                let next_uid = app.next_playable(false).and_then(|i| app.queue.lock().unwrap().get(i).map(|e| e.uid));
+                if next_uid != Some(entry.uid) {
                     return;
                 }
-                // Still the next song?
-                if app.next_playable(false).and_then(|i| app.queue.lock().unwrap().get(i).map(|e| e.uid)) != Some(entry.uid) {
+                let mut now = app.now.lock().unwrap();
+                if now.uid != current_uid || now.preloaded.is_some() {
                     return;
                 }
                 let mut request = TrackRequest::new(entry.uid, Source::File(f.path));
@@ -2118,7 +2121,8 @@ impl App {
             }
             "ambient" if !on => self.ui(|ui| ui.global::<Store>().set_ambient(Image::default())),
             "synced-lyrics" => {
-                if let Some(t) = self.now.lock().unwrap().track.clone() {
+                let track = self.now.lock().unwrap().track.clone();
+                if let Some(t) = track {
                     self.load_lyrics(&t);
                 }
             }
