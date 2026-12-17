@@ -1490,12 +1490,12 @@ impl App {
                             (Source::Stream(Arc::new(Download(buffer))), detail)
                         }
                     };
+                    let steps = if o.steps.is_empty() { String::new() } else { format!("; {}", o.steps) };
                     crate::log!(
-                        "ready {} from {} in {} ms ({detail}; {})",
+                        "ready {} from {} in {} ms ({detail}{steps})",
                         entry.track.video_id,
                         o.source,
-                        started.elapsed().as_millis(),
-                        o.steps
+                        started.elapsed().as_millis()
                     );
                     let mut request = TrackRequest::new(entry.uid, source);
                     request.gain_db = o.gain_db;
