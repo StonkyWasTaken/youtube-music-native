@@ -31,6 +31,9 @@ pub enum Error {
     Tool(String),
     #[error("download failed: {0}")]
     Download(String),
+    /// The server refused the URL (403 or 410): a fresh one may still work.
+    #[error("download refused: {0}")]
+    Refused(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -421,19 +424,30 @@ impl Streams {
             Opened { source: info.source, audio: Audio::Stream(buffer.clone()), gain_db: active.gain_db, duration: active.duration };
         let streams = self.clone();
         let id = video_id.to_owned();
+        let link = Arc::new(Link::new(format.url.clone(), user_agent.clone()));
         tokio::spawn(async move {
             let mut workers = Vec::new();
             for _ in 0..download::CONNECTIONS.min(buffer.parts()) {
-                let (http, url, user_agent, buffer, progress) =
-                    (streams.http.clone(), format.url.clone(), user_agent.clone(), buffer.clone(), progress.clone());
+                let (streams, id, itag, link, buffer, progress) =
+                    (streams.clone(), id.clone(), format.itag, link.clone(), buffer.clone(), progress.clone());
                 workers.push(tokio::spawn(async move {
                     while let Some(part) = buffer.take_part() {
                         let (start, end) = buffer.range(part);
-                        match get_range(&http, &url, &user_agent, start, end - start).await {
+                        let (url, user_agent, version) = link.current();
+                        match get_range(&streams.http, &url, &user_agent, start, end - start).await {
                             Ok((bytes, _)) if buffer.put(part, &bytes) => {
                                 progress(buffer.done(), buffer.len());
                             }
                             Ok((bytes, _)) => buffer.fail(format!("part {part} came back with {} bytes", bytes.len())),
+                            // YouTube can stop honouring a URL partway through
+                            // a song. Look the song up again and carry on from
+                            // the parts still missing.
+                            Err(Error::Refused(e)) => {
+                                buffer.release(part);
+                                if let Err(e) = streams.refresh(&id, itag, buffer.len(), &link, version, e).await {
+                                    buffer.fail(e.to_string());
+                                }
+                            }
                             Err(e) => buffer.fail(e.to_string()),
                         }
                     }
@@ -457,6 +471,41 @@ impl Streams {
         Ok(opened)
     }
 
+    /// Replaces a refused URL with a fresh one for the same file. Only the
+    /// first worker to see the refusal looks the song up; the others wait
+    /// and use what it found.
+    async fn refresh(&self, video_id: &str, itag: u32, total: u64, link: &Link, version: u32, error: String) -> Result<()> {
+        let mut refreshing = link.refreshing.lock().await;
+        if link.current().2 != version {
+            return Ok(());
+        }
+        if *refreshing >= MAX_REFRESHES {
+            return Err(Error::Refused(error));
+        }
+        *refreshing += 1;
+        let same_file = |info: &StreamInfo| {
+            info.formats.iter().find(|f| f.itag == itag && f.content_length.is_none_or(|n| n == total)).map(|f| f.url.clone())
+        };
+        let fast = match self.fast_path_on() {
+            true => innertube::player(&self.http, video_id).await.and_then(|r| innertube::parse(&r)).ok(),
+            false => None,
+        };
+        let found = match fast.as_ref().and_then(|info| same_file(info).map(|url| (url, info.user_agent.clone()))) {
+            Some(found) => Some(found),
+            None => {
+                let cookies = self.cookies_file.lock().unwrap().clone();
+                self.tools
+                    .resolve(video_id, cookies.as_deref())
+                    .await
+                    .ok()
+                    .and_then(|info| same_file(&info).map(|url| (url, info.user_agent.clone())))
+            }
+        };
+        let (url, user_agent) = found.ok_or(Error::Refused(error))?;
+        link.replace(url, user_agent);
+        Ok(())
+    }
+
     async fn save(&self, video_id: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
         tokio::fs::create_dir_all(self.cache.dir()).await?;
         let path = self.cache.path(video_id);
@@ -470,6 +519,32 @@ impl Streams {
         let mut gains = self.gains.lock().unwrap();
         gains.insert(video_id.to_owned(), known);
         save_gains(self.cache.dir(), &gains);
+    }
+}
+
+/// How many times one download may swap a refused URL for a fresh one.
+const MAX_REFRESHES: u32 = 3;
+
+/// The URL a download's workers fetch from, which changes when YouTube
+/// refuses it partway through.
+struct Link {
+    now: std::sync::Mutex<(String, String, u32)>,
+    refreshing: tokio::sync::Mutex<u32>,
+}
+
+impl Link {
+    fn new(url: String, user_agent: String) -> Self {
+        Self { now: std::sync::Mutex::new((url, user_agent, 0)), refreshing: Default::default() }
+    }
+
+    /// URL, User-Agent and how many times they changed.
+    fn current(&self) -> (String, String, u32) {
+        self.now.lock().unwrap().clone()
+    }
+
+    fn replace(&self, url: String, user_agent: String) {
+        let mut now = self.now.lock().unwrap();
+        *now = (url, user_agent, now.2 + 1);
     }
 }
 
@@ -498,7 +573,10 @@ async fn get_range(http: &reqwest::Client, url: &str, user_agent: &str, start: u
         .await;
         match result {
             Ok(got) => return Ok(got),
-            Err(e) if attempt < 3 && !e.status().is_some_and(|s| s.as_u16() == 403) => {
+            Err(e) if e.status().is_some_and(|s| s.as_u16() == 403 || s.as_u16() == 410) => {
+                return Err(Error::Refused(e.without_url().to_string()));
+            }
+            Err(_) if attempt < 3 => {
                 attempt += 1;
                 tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
             }

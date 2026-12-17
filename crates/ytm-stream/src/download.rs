@@ -151,6 +151,14 @@ impl Buffer {
         true
     }
 
+    /// Hands back a part that could not be fetched, so it is taken again.
+    pub fn release(&self, part: usize) {
+        let mut state = self.state.lock().unwrap();
+        if !state.arrived[part] {
+            state.taken[part] = false;
+        }
+    }
+
     pub fn fail(&self, error: String) {
         self.state.lock().unwrap().error.get_or_insert(error.clone());
         self.changed.notify_all();
@@ -300,6 +308,19 @@ mod tests {
         let mut all = Vec::new();
         buffer.reader().read_to_end(&mut all).unwrap();
         assert_eq!(all, source);
+    }
+
+    #[test]
+    fn a_released_part_is_fetched_again() {
+        let buffer = Buffer::new(PART * 4);
+        let first = buffer.take_part().unwrap();
+        let second = buffer.take_part().unwrap();
+        buffer.release(first);
+        assert_eq!(buffer.take_part(), Some(first));
+        let (start, end) = buffer.range(second);
+        assert!(buffer.put(second, &vec![1; (end - start) as usize]));
+        buffer.release(second);
+        assert_ne!(buffer.take_part(), Some(second));
     }
 
     #[test]
