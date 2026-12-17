@@ -152,6 +152,8 @@ impl Cache {
 /// A song ready to play from disk.
 #[derive(Clone, Debug)]
 pub struct Fetched {
+    /// Where the audio came from: "cache", "player API" or "yt-dlp".
+    pub source: &'static str,
     pub path: PathBuf,
     pub gain_db: f32,
     pub duration: Option<f64>,
@@ -230,11 +232,12 @@ impl Streams {
         if self.cache.get(video_id).is_some() {
             let known = self.gains.lock().unwrap().get(video_id).copied();
             if let Some((gain_db, duration)) = known {
-                return Ok(Fetched { path, gain_db, duration });
+                return Ok(Fetched { source: "cache", path, gain_db, duration });
             }
         }
         let info = self.resolve(video_id).await?;
         let mut info_used = info.clone();
+        let mut source = info.source;
         if self.cache.get(video_id).is_none() {
             let format = info.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
             if let Err(error) = self.download(&format, &info.user_agent, &path, progress).await {
@@ -246,13 +249,14 @@ impl Streams {
                 let Ok(other) = self.tools.resolve(video_id, cookies.as_deref()).await else { return Err(error) };
                 let format = other.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?.clone();
                 self.download(&format, &other.user_agent, &path, progress).await?;
+                source = other.source;
                 if info_used.loudness_db.is_none() {
                     info_used.loudness_db = other.loudness_db;
                 }
                 info_used.duration = info_used.duration.or(other.duration);
             }
         }
-        let fetched = Fetched { path, gain_db: info_used.normalization_gain_db(), duration: info_used.duration };
+        let fetched = Fetched { source, path, gain_db: info_used.normalization_gain_db(), duration: info_used.duration };
         {
             let mut gains = self.gains.lock().unwrap();
             gains.insert(video_id.to_owned(), (fetched.gain_db, fetched.duration));

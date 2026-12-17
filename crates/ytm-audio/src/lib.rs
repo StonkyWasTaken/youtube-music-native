@@ -97,4 +97,9 @@ pub enum Event {
         id: u64,
         message: String,
     },
+    /// The output device opened (`device`) or could not be opened (`error`).
+    Output {
+        device: Option<String>,
+        error: Option<String>,
+    },
 }

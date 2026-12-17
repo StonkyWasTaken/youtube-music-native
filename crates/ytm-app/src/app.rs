@@ -1331,10 +1331,12 @@ impl App {
             now.preloaded = None;
             now.generation
         };
+        crate::log!("play {} \"{}\"", entry.track.video_id, entry.track.title);
         self.show_now(&entry.track, true);
         self.refresh_queue_ui();
         let app = self.clone();
         self.rt.spawn(async move {
+            let started = Instant::now();
             let ui_app = app.clone();
             let last = Arc::new(Mutex::new(Instant::now()));
             let fetched = app
@@ -1354,6 +1356,14 @@ impl App {
             app.ui(|ui| ui.global::<Store>().set_download_progress(0.0));
             match fetched {
                 Ok(f) => {
+                    let size = std::fs::metadata(&f.path).map(|m| m.len()).unwrap_or(0);
+                    crate::log!(
+                        "ready {} from {} in {} ms ({} KB)",
+                        entry.track.video_id,
+                        f.source,
+                        started.elapsed().as_millis(),
+                        size / 1024
+                    );
                     let mut request = TrackRequest::new(entry.uid, Source::File(f.path));
                     request.gain_db = f.gain_db;
                     request.duration = f.duration.or(entry.track.duration.map(f64::from));
@@ -1366,6 +1376,7 @@ impl App {
     }
 
     fn playback_failed(self: &Arc<Self>, title: &str, error: &str) {
+        crate::log!("cannot play \"{title}\": {error}");
         let errors = {
             let mut now = self.now.lock().unwrap();
             now.errors += 1;
@@ -1673,6 +1684,14 @@ impl App {
                 self.update_media_state();
                 self.update_discord();
             }
+            Event::Output { device, error } => match (device, error) {
+                (Some(device), _) => crate::log!("audio output: {device}"),
+                (None, error) => {
+                    let error = error.unwrap_or_default();
+                    crate::log!("no audio output: {error}");
+                    self.toast(format!("No sound output: {error}"));
+                }
+            },
             Event::Error { message, .. } => {
                 let title = self.now.lock().unwrap().track.as_ref().map(|t| t.title.clone()).unwrap_or_default();
                 self.playback_failed(&title, &message);
@@ -2260,7 +2279,10 @@ impl App {
         self.rt.spawn(async move {
             let profile = app.paths.data.join("login-profile");
             match login::sign_in(&profile).await {
-                Ok(Some(header)) => app.use_cookies(header),
+                Ok(Some(header)) => {
+                    crate::log!("signed in through the Google window");
+                    app.use_cookies(header)
+                }
                 Ok(None) => app.toast("Sign-in cancelled"),
                 Err(e) => app.toast(format!("Sign-in window failed: {e}. Use Settings → Account → Sign in with cookies.")),
             }

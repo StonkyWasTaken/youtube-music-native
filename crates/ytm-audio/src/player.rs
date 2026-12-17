@@ -220,7 +220,8 @@ fn fill<T: cpal::SizedSample + cpal::FromSample<f32>>(data: &mut [T], channels: 
 }
 
 fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, mut settings: Settings) {
-    let mut output = open_output(&shared).ok();
+    let mut last_report: Option<Result<String, String>> = None;
+    let mut output = report(open_output(&shared), &events, &mut last_report);
     let mut rate = output.as_ref().map(|o| o.rate).unwrap_or(48000);
     let mut mixer = Mixer::new(rate, settings.clone());
     let mut state = PlayerState::Stopped;
@@ -315,7 +316,7 @@ fn run(commands: Receiver<Command>, events: Sender<Event>, shared: Arc<Shared>, 
         }
         if output.is_none() && last_reopen.elapsed() > Duration::from_secs(2) {
             last_reopen = Instant::now();
-            if let Ok(o) = open_output(&shared) {
+            if let Some(o) = report(open_output(&shared), &events, &mut last_report) {
                 if o.rate != rate {
                     // Decoders resample to the mixer's rate, so a new rate needs a new mixer.
                     let position = mixer.position();
@@ -387,4 +388,18 @@ fn follow(event: &Event, current: &mut Option<TrackRequest>, next: &mut Option<T
         Event::Ended { id } if current.as_ref().is_some_and(|c| c.id == *id) => *current = None,
         _ => {}
     }
+}
+
+/// Tells the app when the output device opens or fails, once per change.
+fn report(result: Result<Output, String>, events: &Sender<Event>, last: &mut Option<Result<String, String>>) -> Option<Output> {
+    let now = result.as_ref().map(|o| o.device.clone()).map_err(Clone::clone);
+    if last.as_ref() != Some(&now) {
+        let event = match &now {
+            Ok(device) => Event::Output { device: Some(device.clone()), error: None },
+            Err(error) => Event::Output { device: None, error: Some(error.clone()) },
+        };
+        let _ = events.send(event);
+        *last = Some(now);
+    }
+    result.ok()
 }

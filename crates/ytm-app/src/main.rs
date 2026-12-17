@@ -3,6 +3,7 @@
 
 mod account;
 mod app;
+mod log;
 mod login;
 mod plugins;
 mod queue;
@@ -24,6 +25,8 @@ fn main() {
         window::Instance::First(listener) => listener,
         window::Instance::Other => return,
     };
+
+    log::init(&settings::Paths::new().data.join("app.log"));
 
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("tokio runtime");
     let ui = AppWindow::new().expect("create window");
@@ -47,7 +50,9 @@ fn main() {
         });
     }
     app.start(&ui);
+    let _watchdog = log::watch_ui();
     ui.run().expect("run UI");
+    log!("closed");
     app.save_session();
     app::APP.with(|a| *a.borrow_mut() = None);
     drop(app);
