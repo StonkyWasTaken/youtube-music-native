@@ -164,6 +164,12 @@ impl Tools {
     /// Asks yt-dlp for the best AAC audio of a song.
     pub async fn resolve(&self, video_id: &str, cookies_file: Option<&Path>) -> Result<StreamInfo> {
         let ytdlp = self.ytdlp().await?;
+        // Once Deno is here, use it from the start: without it yt-dlp
+        // usually fails YouTube's challenge and has to run a second time.
+        let deno = self.deno_path();
+        if deno.exists() {
+            return self.run(&ytdlp, video_id, cookies_file, Some(&deno)).await;
+        }
         match self.run(&ytdlp, video_id, cookies_file, None).await {
             Ok(info) => Ok(info),
             Err(first) => {

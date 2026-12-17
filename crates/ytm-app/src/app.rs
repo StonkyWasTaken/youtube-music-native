@@ -1490,7 +1490,13 @@ impl App {
                             (Source::Stream(Arc::new(Download(buffer))), detail)
                         }
                     };
-                    crate::log!("ready {} from {} in {} ms ({detail})", entry.track.video_id, o.source, started.elapsed().as_millis());
+                    crate::log!(
+                        "ready {} from {} in {} ms ({detail}; {})",
+                        entry.track.video_id,
+                        o.source,
+                        started.elapsed().as_millis(),
+                        o.steps
+                    );
                     let mut request = TrackRequest::new(entry.uid, source);
                     request.gain_db = o.gain_db;
                     request.duration = o.duration.or(entry.track.duration.map(f64::from));
@@ -2192,6 +2198,7 @@ impl App {
             video_id: t.video_id.clone(),
             image: now.cover_url.clone(),
             position: now.position,
+            at: Instant::now(),
             duration: now.duration,
             playing: now.playing,
         });

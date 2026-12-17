@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 pub use download::{Buffer, Reader, Status};
-pub use innertube::parse as parse_player;
+pub use innertube::{parse as parse_player, Client};
 pub use ytdlp::Tools;
 
 #[derive(Debug, thiserror::Error)]
@@ -156,7 +156,7 @@ impl Cache {
 /// A song ready to play from disk.
 #[derive(Clone, Debug)]
 pub struct Fetched {
-    /// Where the audio came from: "cache", "player API" or "yt-dlp".
+    /// Where the audio came from: "cache", a player client's name or "yt-dlp".
     pub source: &'static str,
     pub path: PathBuf,
     pub gain_db: f32,
@@ -175,11 +175,13 @@ pub enum Audio {
 /// A song that can start playing, possibly before its download finished.
 #[derive(Clone, Debug)]
 pub struct Opened {
-    /// Where the audio came from: "cache", "player API" or "yt-dlp".
+    /// Where the audio came from: "cache", a player client's name or "yt-dlp".
     pub source: &'static str,
     pub audio: Audio,
     pub gain_db: f32,
     pub duration: Option<f64>,
+    /// How long each step took, for the log.
+    pub steps: String,
 }
 
 /// Receives (bytes done, total bytes) while a song downloads.
@@ -204,14 +206,16 @@ pub struct Streams {
     active: std::sync::Mutex<HashMap<String, Arc<Active>>>,
     /// Streams looked up ahead of time, until their URLs expire.
     resolved: std::sync::Mutex<HashMap<String, StreamInfo>>,
-    /// The player API path failing in a row; after a few, it is skipped
-    /// for a while and songs go straight to yt-dlp.
+    /// Downloads refused in a row for URLs from the player clients; after a
+    /// few, they are skipped for a while and songs go straight to yt-dlp.
     fast_failures: std::sync::atomic::AtomicU32,
     fast_off_until: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 const FAST_FAILURES_TO_SKIP: u32 = 2;
-const FAST_SKIP_FOR: Duration = Duration::from_secs(30 * 60);
+const FAST_SKIP_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long the player clients get before yt-dlp starts alongside them.
+const YTDLP_AFTER: Duration = Duration::from_millis(2500);
 
 impl Streams {
     /// `tools_dir` holds yt-dlp and Deno; `cache` holds downloaded songs.
@@ -291,31 +295,54 @@ impl Streams {
 
     /// Finds the stream for a song without downloading it.
     pub async fn resolve(&self, video_id: &str) -> Result<StreamInfo> {
-        if !self.fast_path_on() {
-            let cookies = self.cookies_file.lock().unwrap().clone();
-            return self.tools.resolve(video_id, cookies.as_deref()).await;
-        }
-        let fast = async {
-            let info = innertube::parse(&innertube::player(&self.http, video_id).await?)?;
-            info.best().ok_or_else(|| Error::Unavailable("no AAC stream".into()))?;
-            Ok::<_, Error>(info)
+        self.resolve_except(video_id, &[]).await
+    }
+
+    /// Finds the stream, leaving out the sources in `skip`. The player
+    /// clients race each other; yt-dlp, which takes seconds, joins only when
+    /// they all failed or are slow to answer.
+    async fn resolve_except(&self, video_id: &str, skip: &[&str]) -> Result<StreamInfo> {
+        let clients: Vec<Client> =
+            if self.fast_path_on() { Client::ALL.into_iter().filter(|c| !skip.contains(&c.name())).collect() } else { Vec::new() };
+        let use_ytdlp = !skip.contains(&"yt-dlp");
+        let fast = race(&self.http, video_id, &clients);
+        tokio::pin!(fast);
+        let fast_error = match tokio::time::timeout(YTDLP_AFTER, &mut fast).await {
+            Ok(Ok(info)) => return Ok(info),
+            Ok(Err(e)) => Some(e),
+            Err(_) => None,
         };
-        match fast.await {
-            Ok(info) => Ok(info),
-            Err(fast_error) => {
-                let cookies = self.cookies_file.lock().unwrap().clone();
-                let result = self.tools.resolve(video_id, cookies.as_deref()).await;
-                // Only counts against the fast path when yt-dlp could play the
-                // song: a song refused everywhere says nothing about the path.
-                if result.is_ok() {
-                    self.fast_path_result(false);
-                }
-                result.map_err(|e| match e {
-                    Error::Tool(_) | Error::Io(_) => fast_error,
-                    other => other,
-                })
-            }
+        if !use_ytdlp {
+            return match fast_error {
+                Some(e) => Err(e),
+                None => fast.await,
+            };
         }
+        let slow = self.ytdlp_resolve(video_id);
+        tokio::pin!(slow);
+        // yt-dlp's reason is the better one, unless yt-dlp itself could not run.
+        let pick = |fast: Error, slow: Error| match slow {
+            Error::Tool(_) | Error::Io(_) if !clients.is_empty() => fast,
+            other => other,
+        };
+        match fast_error {
+            Some(fast) => slow.await.map_err(|e| pick(fast, e)),
+            None => tokio::select! {
+                r = &mut fast => match r {
+                    Ok(info) => Ok(info),
+                    Err(fast) => slow.await.map_err(|e| pick(fast, e)),
+                },
+                r = &mut slow => match r {
+                    Ok(info) => Ok(info),
+                    Err(slow) => fast.await.map_err(|fast| pick(fast, slow)),
+                },
+            },
+        }
+    }
+
+    async fn ytdlp_resolve(&self, video_id: &str) -> Result<StreamInfo> {
+        let cookies = self.cookies_file.lock().unwrap().clone();
+        self.tools.resolve(video_id, cookies.as_deref()).await
     }
 
     /// Returns the cached file for a song, downloading it first if needed.
@@ -361,7 +388,7 @@ impl Streams {
                     Err(_) => (0.0, None),
                 },
             };
-            return Ok(Opened { source: "cache", audio: Audio::File(path), gain_db, duration });
+            return Ok(Opened { source: "cache", audio: Audio::File(path), gain_db, duration, steps: String::new() });
         }
         let running = self.active.lock().unwrap().get(video_id).cloned();
         if let Some(active) = running {
@@ -370,30 +397,47 @@ impl Streams {
                 audio: Audio::Stream(active.buffer.clone()),
                 gain_db: active.gain_db,
                 duration: active.duration,
+                steps: "joined its download".into(),
             });
         }
+        let started = std::time::Instant::now();
         let looked_up = self.resolved.lock().unwrap().remove(video_id);
-        let info = match looked_up {
-            Some(info) if info.expires > SystemTime::now() + Duration::from_secs(60) => info,
-            _ => self.resolve(video_id).await?,
+        let (mut info, mut steps) = match looked_up {
+            Some(info) if info.expires > SystemTime::now() + Duration::from_secs(60) => (info, "looked up earlier".to_owned()),
+            _ => {
+                let info = self.resolve(video_id).await?;
+                let steps = format!("looked up by {} in {} ms", info.source, started.elapsed().as_millis());
+                (info, steps)
+            }
         };
-        match self.start(video_id, &info, progress.clone()).await {
-            Ok(opened) => {
-                if info.source != "yt-dlp" {
-                    self.fast_path_result(true);
+        let mut skip: Vec<&'static str> = Vec::new();
+        loop {
+            let began = std::time::Instant::now();
+            match self.start(video_id, &info, progress.clone()).await {
+                Ok(mut opened) => {
+                    if info.source != "yt-dlp" {
+                        self.fast_path_result(true);
+                    }
+                    opened.steps = format!("{steps}, first part in {} ms", began.elapsed().as_millis());
+                    return Ok(opened);
                 }
-                Ok(opened)
+                // A URL can be refused while another client's still works:
+                // try the other player client, then yt-dlp.
+                Err(error) if info.source != "yt-dlp" => {
+                    if matches!(error, Error::Refused(_)) {
+                        self.fast_path_result(false);
+                    }
+                    skip.push(info.source);
+                    let again = std::time::Instant::now();
+                    let Ok(mut other) = self.resolve_except(video_id, &skip).await else { return Err(error) };
+                    steps =
+                        format!("{steps}, {} refused ({error}), then {} in {} ms", info.source, other.source, again.elapsed().as_millis());
+                    other.loudness_db = other.loudness_db.or(info.loudness_db);
+                    other.duration = other.duration.or(info.duration);
+                    info = other;
+                }
+                Err(error) => return Err(error),
             }
-            // URLs from the fast path can be refused while yt-dlp's still work.
-            Err(error) if info.source != "yt-dlp" => {
-                self.fast_path_result(false);
-                let cookies = self.cookies_file.lock().unwrap().clone();
-                let Ok(mut other) = self.tools.resolve(video_id, cookies.as_deref()).await else { return Err(error) };
-                other.loudness_db = other.loudness_db.or(info.loudness_db);
-                other.duration = other.duration.or(info.duration);
-                self.start(video_id, &other, progress).await
-            }
-            Err(error) => Err(error),
         }
     }
 
@@ -420,8 +464,13 @@ impl Streams {
         });
         self.active.lock().unwrap().insert(video_id.to_owned(), active.clone());
 
-        let opened =
-            Opened { source: info.source, audio: Audio::Stream(buffer.clone()), gain_db: active.gain_db, duration: active.duration };
+        let opened = Opened {
+            source: info.source,
+            audio: Audio::Stream(buffer.clone()),
+            gain_db: active.gain_db,
+            duration: active.duration,
+            steps: String::new(),
+        };
         let streams = self.clone();
         let id = video_id.to_owned();
         let link = Arc::new(Link::new(format.url.clone(), user_agent.clone()));
@@ -486,20 +535,11 @@ impl Streams {
         let same_file = |info: &StreamInfo| {
             info.formats.iter().find(|f| f.itag == itag && f.content_length.is_none_or(|n| n == total)).map(|f| f.url.clone())
         };
-        let fast = match self.fast_path_on() {
-            true => innertube::player(&self.http, video_id).await.and_then(|r| innertube::parse(&r)).ok(),
-            false => None,
-        };
-        let found = match fast.as_ref().and_then(|info| same_file(info).map(|url| (url, info.user_agent.clone()))) {
+        let fresh = |info: StreamInfo| same_file(&info).map(|url| (url, info.user_agent));
+        let clients: &[Client] = if self.fast_path_on() { &Client::ALL } else { &[] };
+        let found = match race(&self.http, video_id, clients).await.ok().and_then(fresh) {
             Some(found) => Some(found),
-            None => {
-                let cookies = self.cookies_file.lock().unwrap().clone();
-                self.tools
-                    .resolve(video_id, cookies.as_deref())
-                    .await
-                    .ok()
-                    .and_then(|info| same_file(&info).map(|url| (url, info.user_agent.clone())))
-            }
+            None => self.ytdlp_resolve(video_id).await.ok().and_then(fresh),
         };
         let (url, user_agent) = found.ok_or(Error::Refused(error))?;
         link.replace(url, user_agent);
@@ -520,6 +560,26 @@ impl Streams {
         gains.insert(video_id.to_owned(), known);
         save_gains(self.cache.dir(), &gains);
     }
+}
+
+/// Asks every client at once; the first usable answer wins and the others
+/// are cancelled.
+async fn race(http: &reqwest::Client, video_id: &str, clients: &[Client]) -> Result<StreamInfo> {
+    let mut lookups = tokio::task::JoinSet::new();
+    for &client in clients {
+        let (http, id) = (http.clone(), video_id.to_owned());
+        lookups.spawn(async move { innertube::lookup(&http, &id, client).await });
+    }
+    let mut failure: Option<Error> = None;
+    while let Some(result) = lookups.join_next().await {
+        match result {
+            Ok(Ok(info)) => return Ok(info),
+            // The song's own reason (age, region) says more than a network error.
+            Ok(Err(e)) if failure.as_ref().is_none_or(|f| !matches!(f, Error::Unavailable(_))) => failure = Some(e),
+            _ => {}
+        }
+    }
+    Err(failure.unwrap_or_else(|| Error::Unavailable("no player client is on".into())))
 }
 
 /// How many times one download may swap a refused URL for a fresh one.
@@ -610,7 +670,7 @@ mod tests {
 
     #[test]
     fn player_response_gives_aac_with_loudness() {
-        let info = parse_player(&fixture()).unwrap();
+        let info = parse_player(&fixture(), Client::AndroidVr).unwrap();
         let best = info.best().unwrap();
         assert_eq!(best.itag, 140);
         assert!(best.is_aac());
@@ -624,13 +684,13 @@ mod tests {
     #[test]
     fn unplayable_songs_report_the_reason() {
         let response = serde_json::json!({ "playabilityStatus": { "status": "LOGIN_REQUIRED", "reason": "Sign in to confirm your age" } });
-        let error = parse_player(&response).unwrap_err().to_string();
+        let error = parse_player(&response, Client::AndroidVr).unwrap_err().to_string();
         assert!(error.contains("Sign in to confirm your age"), "{error}");
     }
 
     #[test]
     fn quiet_songs_are_not_boosted() {
-        let mut info = parse_player(&fixture()).unwrap();
+        let mut info = parse_player(&fixture(), Client::AndroidVr).unwrap();
         info.formats.iter_mut().for_each(|f| f.loudness_db = Some(-5.0));
         assert_eq!(info.normalization_gain_db(), 0.0);
     }
@@ -720,7 +780,7 @@ mod tests {
             duration: Some(200.0),
             user_agent: "test".into(),
             expires: SystemTime::now(),
-            source: "player API",
+            source: "android_vr",
         };
         let started = std::time::Instant::now();
         let opened = streams.start("abc", &info, Arc::new(|_, _| {})).await.unwrap();
