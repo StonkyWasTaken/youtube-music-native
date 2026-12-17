@@ -49,10 +49,22 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Remembers where the app runs from and removes what the last update left.
 pub fn init() {
-    if let Some(exe) = exe() {
-        let _ = std::fs::remove_file(with_suffix(exe, ".old"));
-        let _ = std::fs::remove_file(with_suffix(exe, ".new"));
+    let Some(exe) = exe() else { return };
+    let _ = std::fs::remove_file(with_suffix(exe, ".new"));
+    let old = with_suffix(exe, ".old");
+    if !old.exists() {
+        return;
     }
+    // Right after an update the previous copy may still be closing, and
+    // Windows will not delete a file that a running program was started from.
+    std::thread::spawn(move || {
+        for _ in 0..30 {
+            if std::fs::remove_file(&old).is_ok() || !old.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
 }
 
 #[derive(Debug, PartialEq)]
@@ -95,6 +107,10 @@ fn install(exe: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let new = with_suffix(exe, ".new");
     let old = with_suffix(exe, ".old");
     std::fs::write(&new, bytes)?;
+    if let Ok(meta) = std::fs::metadata(exe) {
+        // Keeps the executable bit on Unix.
+        let _ = std::fs::set_permissions(&new, meta.permissions());
+    }
     let _ = std::fs::remove_file(&old);
     if let Err(e) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&new);
